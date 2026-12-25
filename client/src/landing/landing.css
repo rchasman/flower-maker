@@ -6,10 +6,37 @@
   }
 
   .landing__scene {
+    --stage-h: 34vh;
     position: relative;
     min-height: 100%;
+    overflow-x: clip;
     display: grid;
-    grid-template-rows: auto minmax(min-content, 1fr) 34vh;
+    grid-template-rows: auto minmax(min-content, 1fr) var(--stage-h);
+  }
+
+  .conveyor,
+  .conveyor__fallback {
+    position: absolute;
+    inset: auto 0 0;
+    width: 100%;
+    height: calc(var(--stage-h) + 8vh);
+    pointer-events: none;
+  }
+
+  .conveyor {
+    display: grid;
+    place-items: end center;
+  }
+
+  .conveyor__canvas,
+  .conveyor__fallback {
+    display: block;
+    image-rendering: pixelated;
+  }
+
+  .conveyor__fallback {
+    object-fit: cover;
+    object-position: center bottom;
   }
 
   .landing__header {
