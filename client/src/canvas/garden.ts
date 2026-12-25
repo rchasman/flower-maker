@@ -30,7 +30,7 @@ export function bouquet(
   meta?: ArrangementMeta | null,
   previous?: readonly PlantTraits[],
 ) {
-  if (!flowers || flowers.length < 2) return undefined;
+  if (!flowers || flowers.length < 2) return;
   const constituents = flowers.map(({ spec, sid }, index) => {
     const prior = previous?.[index];
     return parsePlantTraits(spec, sid, prior?.seed === sid ? prior : undefined);

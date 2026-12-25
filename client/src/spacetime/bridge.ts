@@ -21,17 +21,17 @@ import { getMyIdentity } from "./connection.ts";
 /** Normalize a SpacetimeDB identity to a comparable hex string. */
 function identityHex(id: unknown): string {
   if (!id) return "";
-  // SpacetimeDB v2 Identity objects have toHexString or toString methods
+  if (typeof id === "string") return id;
+  // SpacetimeDB v2 Identity objects have a toHexString method
   if (
     typeof id === "object" &&
     "toHexString" in id &&
     typeof id.toHexString === "function"
   ) {
-    return id.toHexString();
+    const hex: unknown = id.toHexString();
+    return typeof hex === "string" ? hex : "";
   }
-  const s = String(id);
-  // If String() returned a hex-like value, use it; otherwise empty
-  return s.startsWith("[object") ? "" : s;
+  return "";
 }
 
 /** Check if a session belongs to the current user. */

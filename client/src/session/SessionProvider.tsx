@@ -42,8 +42,16 @@ const CLAIM_TIMEOUT_MS = 6000;
 
 function identityStr(id: unknown): string | null {
   if (!id) return null;
-  const s = String(id);
-  return s.startsWith("[object") ? null : s;
+  if (typeof id === "string") return id;
+  if (
+    typeof id === "object" &&
+    "toHexString" in id &&
+    typeof id.toHexString === "function"
+  ) {
+    const hex: unknown = id.toHexString();
+    return typeof hex === "string" ? hex : null;
+  }
+  return null;
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {

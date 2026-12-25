@@ -204,7 +204,8 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
     stage = mem.alloc(stageSize * 4);
   const { stipple, heat } = createBloodStipple(context);
   let capacity = 0;
-  return ({ width, height }, instances, options = {}) => {
+  return ({ width, height }, instances, rawOptions) => {
+    const options: MarkOptions = rawOptions ?? {};
     const n = width * height,
       slots = slotBuffer(n * 4),
       output = marks(n * 8);
