@@ -10,6 +10,7 @@ import {
   packLightUniform,
   type LightMode,
 } from "./lighting.ts";
+import { buildMarks } from "./marks.ts";
 import { expandInstances } from "./placement.ts";
 import { CAPACITY, PlateCache } from "./plates.ts";
 import { parsePlantTraits, traitsCacheKey } from "./traits.ts";
@@ -53,11 +54,19 @@ test("archival preserves the original frame and the other five lights change pla
   const frames: Uint32Array[] = [];
   for (const mode of LIGHT_MODES) {
     const { pixels, visibility } = render(mode);
-    expect(visibility).toEqual(original.visibility);
+    expect(
+      visibility.every(
+        (v, i) =>
+          v === original.visibility[i] ||
+          (v <= 1 && original.visibility[i]! <= 1),
+      ),
+    ).toBeTrue();
     expect(pixels.every(c => c >>> 24 === 255)).toBeTrue();
     for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
     for (const other of frames)
-      expect(pixels.some((c, i) => visibility[i] && c !== other[i])).toBeTrue();
+      expect(
+        pixels.some((c, i) => visibility[i]! > 1 && c !== other[i]),
+      ).toBeTrue();
     frames.push(pixels);
   }
 });
@@ -120,6 +129,91 @@ test("a full frame retains the first flower when a later plate reuses its tile",
 });
 
 const flower = instances[0]!;
+const caster = { ...flower, footX: 96, footY: 130 };
+function cast(
+  mode: LightMode,
+  pointerX = 0,
+  flowers = [caster],
+  points: ReturnType<typeof buildMarks> = [],
+) {
+  const pixels = new Uint32Array(ground.length);
+  const visibility = new Uint32Array(ground.length);
+  composeFrame(pixels, visibility, view, ground, cache.plates, {
+    instances: flowers,
+    marks: points,
+    light: packLightUniform({
+      mode,
+      time: 0,
+      pointerX,
+      pointerY: 130,
+      ...view,
+    }),
+  });
+  const shadows = Array.from(visibility.keys()).filter(
+    i => visibility[i] === 1,
+  );
+  expect(shadows.length).toBeGreaterThan(0);
+  return { pixels, visibility, shadows };
+}
+test("archival stipple darkens soil below and right, behind plants and selection rings", () => {
+  const { pixels, shadows } = cast("archival");
+  expect(
+    shadows.every(
+      i =>
+        pixels[i] === mixInk(ground[i]!, PALETTE[6]!, 168) &&
+        i >= caster.footY * view.width,
+    ),
+  ).toBeTrue();
+  expect(
+    shadows.some(
+      i =>
+        i % view.width > caster.footX + 25 &&
+        i >= (caster.footY + 10) * view.width,
+    ),
+  ).toBeTrue();
+  const high = cast("archival", 0, [{ ...caster, footY: 58 }]);
+  expect(
+    high.shadows.every(
+      i => i >= Math.trunc((view.height * 34) / 100) * view.width,
+    ),
+  ).toBeTrue();
+  const ring = buildMarks(view, [caster], { selectedId: caster.id }).filter(
+    m => m.groundOnly && m.color === PALETTE[8] && shadows.includes(m.index),
+  );
+  expect(ring.length).toBeGreaterThan(0);
+  const marked = cast("archival", 0, [caster], ring);
+  for (const m of ring) expect(marked.pixels[m.index]).toBe(m.color);
+  const other = { ...caster, footX: 122, footY: 166 };
+  const alone = cast("archival", 0, [other]);
+  const together = cast("archival", 0, [other, caster]);
+  const overlap = shadows.filter(i => alone.visibility[i] === 2);
+  expect(overlap.length).toBeGreaterThan(0);
+  expect(
+    overlap.every(
+      i =>
+        together.visibility[i] === 2 && together.pixels[i] === alone.pixels[i],
+    ),
+  ).toBeTrue();
+});
+function shadowCenter(mode: LightMode, pointerX: number) {
+  const { shadows } = cast(mode, pointerX);
+  return shadows.reduce((sum, i) => sum + (i % view.width), 0) / shadows.length;
+}
+test("lantern shadows flip away from the pointer", () => {
+  expect(shadowCenter("lantern", 0)).toBeGreaterThan(caster.footX + 15);
+  expect(shadowCenter("lantern", view.width)).toBeLessThan(caster.footX - 15);
+});
+test("eclipse shadows extend below and left of the foot", () => {
+  const { shadows } = cast("eclipse");
+  expect(
+    shadows.some(
+      i =>
+        i % view.width < caster.footX - 35 &&
+        i >= (caster.footY + 15) * view.width,
+    ),
+  ).toBeTrue();
+});
+
 function petalAt(index: number) {
   const x = ROOT_X + (index % view.width) - flower.footX;
   const y = ROOT_Y + Math.floor(index / view.width) - flower.footY;
@@ -167,8 +261,10 @@ test("cyan emission and glow never add gold to crimson and blue pigments", () =>
   const { pixels, visibility } = render("archival", 0, [
     { ...flower, tile: -1, plate, ambience, pulse: 1, glow: 1 },
   ]);
-  expect(visibility.some(Boolean)).toBeTrue();
-  expect(pixels.some((c, i) => visibility[i] && c === PALETTE[13])).toBeFalse();
+  expect(visibility.some(v => v > 1)).toBeTrue();
+  expect(
+    pixels.some((c, i) => visibility[i]! > 1 && c === PALETTE[13]),
+  ).toBeFalse();
 });
 
 test("switching only the pattern on a shared tile resolves distinct engravings and restores the first", () => {
@@ -211,7 +307,7 @@ test("directional and all-around auras light the plant, not the background or ma
       pixels.every(
         (c, i) =>
           c >>> 24 === 255 &&
-          (original.visibility[i] || c === original.pixels[i]),
+          (original.visibility[i]! > 1 || c === original.pixels[i]),
       ),
     ).toBeTrue();
     for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);

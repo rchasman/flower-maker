@@ -40,6 +40,33 @@ fn materialAt(p: Plant, q: vec2i) -> u32 {
     if any(q < vec2i(0)) || any(q >= vec2i(160,192)) { return 0u; }
     return plates[30720u*p.tile + u32(q.y)*160u + u32(q.x)];
 }
+fn opaque(plant: Plant, offset: vec2i) -> bool {
+    let q = texelAt(plant,offset);
+    return materialAt(plant,q) != 0u && grainAt(q,plant.seed) < (plant.thresholds & 65535);
+}
+@compute @workgroup_size(8,8)
+fn splatShadow(@builtin(global_invocation_id) id: vec3u) {
+    let plant = plantAt(id.z);
+    let offset = vec2i(id.xy);
+    if any(offset >= plant.size) { return; }
+    var shear = vec2i(56,22);
+    if light.mode == 3 {
+        let d = plant.foot-vec2i(light.ptrX,light.ptrY);
+        let dist = max(24,abs(d.x)+abs(d.y));
+        shear = vec2i(clamp(d.x*85/dist,-85,85),clamp(14+d.y*32/dist,6,38));
+    } else if light.mode == 5 {
+        shear = vec2i(-72,26);
+    }
+    // Invocation rows start at the bounding box, not the foot.
+    let local = plant.origin + offset;
+    let up = max(0,-local.y);
+    let pixel = plant.foot + vec2i(local.x+sway(plant,offset.y),0) + (up*shear)/100;
+    if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
+    if pixel.y < max(i32(view.y)*34/100,plant.foot.y-3) { return; }
+    if grainAt(pixel,0x54adu) < 142 && opaque(plant,offset) {
+        atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)],1u);
+    }
+}
 @compute @workgroup_size(8,8)
 fn splat(@builtin(global_invocation_id) id: vec3u) {
     let plant = plantAt(id.z);
@@ -47,9 +74,8 @@ fn splat(@builtin(global_invocation_id) id: vec3u) {
     if any(offset >= plant.size) { return; }
     let pixel = plant.foot + plant.origin + offset + vec2i(sway(plant,offset.y),0);
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
-    let q = texelAt(plant,offset);
-    if materialAt(plant,q) == 0u || grainAt(q,plant.seed) >= (plant.thresholds & 65535) { return; }
-    atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)], id.z+1u);
+    if !opaque(plant,offset) { return; }
+    atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)], id.z+2u);
 }
 
 // Packed RGBA inks and Q10 tone deltas mirror lighting.ts.
@@ -183,8 +209,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let index = id.y*view.x + id.x;
     let key = atomicLoad(&visibility[index]);
     var color = ground[index];
-    if key != 0u { color = plantInk(plantAt(key-1u),vec2i(id.xy)); }
-    else if light.mode >= 2 { color = groundLight(color,i32(id.x),i32(id.y)); }
+    if key > 1u {
+        color = plantInk(plantAt(key-2u),vec2i(id.xy));
+    } else {
+        if key == 1u { color = mixInk(color,0xff040404u,168); }
+        if light.mode >= 2 { color = groundLight(color,i32(id.x),i32(id.y)); }
+    }
     textureStore(resolved,vec2i(id.xy),unpack4x8unorm(color));
 }
 @compute @workgroup_size(64)
@@ -193,6 +223,6 @@ fn stampMarks(@builtin(global_invocation_id) id: vec3u) {
     let mark = marks[id.x];
     let index = mark.x & 0x7fffffffu;
     if index >= view.x * view.y { return; }
-    if (mark.x >> 31u) != 0u && atomicLoad(&visibility[index]) != 0u { return; }
+    if (mark.x >> 31u) != 0u && atomicLoad(&visibility[index]) > 1u { return; }
     textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
 }

@@ -34,6 +34,7 @@ async function compile(device: GPUDevice, format: GPUTextureFormat) {
         compute: { module, entryPoint },
       });
     pipelines = await Promise.all([
+      compute("splatShadow"),
       compute("splat"),
       compute("resolve"),
       compute("stampMarks"),
@@ -66,7 +67,10 @@ export async function tryCreateWebGpuPress(
     context = canvas.getContext("webgpu");
   if (!context) return null;
   const format = navigator.gpu.getPreferredCanvasFormat();
-  const [splat, resolve, stamp, blit] = await compile(device, format);
+  const [shadowPipeline, splat, resolve, stamp, blit] = await compile(
+    device,
+    format,
+  );
   canvas.style.imageRendering = "pixelated";
   let alive = true;
   function fail() {
@@ -134,7 +138,8 @@ export async function tryCreateWebGpuPress(
   let markData: Uint32Array<ArrayBuffer>;
   let view: PressView,
     scale = 1;
-  let splatGroup: GPUBindGroup,
+  let shadowGroup: GPUBindGroup,
+    splatGroup: GPUBindGroup,
     resolveGroup: GPUBindGroup,
     stampGroup: GPUBindGroup,
     blitGroup: GPUBindGroup;
@@ -159,6 +164,7 @@ export async function tryCreateWebGpuPress(
           resource: bindings[binding]!,
         })),
       });
+    shadowGroup = group(shadowPipeline, [0, 1, 3, 4, 6, 9]);
     splatGroup = group(splat, [0, 1, 3, 4, 6]);
     resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
     stampGroup = group(stamp, [0, 4, 7, 8]);
@@ -361,14 +367,12 @@ export async function tryCreateWebGpuPress(
           [width, height],
         );
       } else {
-        if (instances.length)
-          run(
-            splat,
-            splatGroup,
-            Math.ceil(maxWidth / 8),
-            Math.ceil(maxHeight / 8),
-            instances.length,
-          );
+        if (instances.length) {
+          const x = Math.ceil(maxWidth / 8),
+            y = Math.ceil(maxHeight / 8);
+          run(shadowPipeline, shadowGroup, x, y, instances.length);
+          run(splat, splatGroup, x, y, instances.length);
+        }
         run(resolve, resolveGroup, Math.ceil(width / 8), Math.ceil(height / 8));
         if (markCount) run(stamp, stampGroup, Math.ceil(markCount / 64));
       }

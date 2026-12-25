@@ -9,6 +9,7 @@ import { PlateCache } from "./plates.ts";
 import { expandInstances, pickInstance, texelAt } from "./placement.ts";
 import { composeFrame } from "./canvasPress.ts";
 import { PALETTE, SOIL_INKS } from "./inks.ts";
+import { mixInk } from "./lighting.ts";
 import { windBend, swayOffset, WindState } from "./wind.ts";
 import { buildMarks } from "./marks.ts";
 import { grainAt } from "./noise.ts";
@@ -192,6 +193,7 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     vis = new Uint32Array(count);
   const palette = new Set([
     ...SOIL_INKS,
+    mixInk(PALETTE[0]!, PALETTE[6]!, 168),
     ...cache.plates.flatMap(p => Array.from(p.ramps)),
     ...marks.map(m => m.color),
   ]);
@@ -204,14 +206,14 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     cache.plates,
     { instances, marks, shakeX: 3, shakeY: -2 },
   );
-  expect(vis.some(v => v === 1)).toBeTrue();
   expect(vis.some(v => v === 2)).toBeTrue();
+  expect(vis.some(v => v === 3)).toBeTrue();
   expect(out.every(c => palette.has(c))).toBeTrue();
   expect(
     vis.every(
       (v, i) =>
         pickInstance(instances, i % view.width, i / view.width, 3, -2, 0) ===
-        (instances[v - 1] ?? null),
+        (v >= 2 ? (instances[v - 2] ?? null) : null),
     ),
   ).toBeTrue();
 });
@@ -258,8 +260,8 @@ test("engraving and blue noise stay fixed to the same material through a gust", 
     composeFrame(pixels, visible, view, ground, cache.plates, { instances });
     const samples = [];
     for (let i = 0; i < visible.length; i++)
-      if (visible[i]) samples.push(pixels[i]);
-    return { samples, first: visible.indexOf(1) };
+      if (visible[i]! >= 2) samples.push(pixels[i]);
+    return { samples, first: visible.indexOf(2) };
   });
   expect(frames[0]!.first).not.toBe(frames[1]!.first);
   expect(frames[0]!.samples).toEqual(frames[1]!.samples);

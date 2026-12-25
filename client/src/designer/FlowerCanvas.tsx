@@ -8,8 +8,13 @@ import { generateSoilBed } from "../botanical/bed.ts";
 import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
 import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
 import { unpackRgb } from "../botanical/inks.ts";
-import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
-import type { BloomBurst } from "../botanical/particles.ts";
+import {
+  markLight,
+  packLightUniform,
+  type LightMode,
+} from "../botanical/lighting.ts";
+import { clamp } from "../botanical/raster.ts";
+import { appendBloomBursts, type BloomBurst } from "../botanical/particles.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
@@ -27,7 +32,11 @@ import {
   type PlantTraits,
 } from "../botanical/traits.ts";
 import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
-import { WindState, swayOffset } from "../botanical/wind.ts";
+import {
+  WindState,
+  segmentPointDistance,
+  swayOffset,
+} from "../botanical/wind.ts";
 import { BED_TOP, bouquet, plantRadius } from "../canvas/garden.ts";
 import {
   createMergeEffect,
@@ -73,6 +82,7 @@ const HIT_PAD = 10;
 const MERGE_RANGE = 1.2;
 const MERGE_GLOW_DURATION = 2000;
 const BLOOM_DURATION = 900;
+const GUST_DURATION = 560;
 const SHAKE_DURATION = 200;
 
 type Drag = {
@@ -96,6 +106,7 @@ type Plant = {
   wind: WindState;
   glowUntil: number;
   bloomStart: number;
+  gustStart: number;
   seen: number;
 };
 
@@ -116,6 +127,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   let targets: ReadonlyMap<number, number> = new Map();
   let lightMode = props().lightMode ?? "archival";
   let pointer: { x: number; y: number } | undefined;
+  let pendingSweep:
+    | { x0: number; y0: number; x1: number; y1: number }
+    | undefined;
   const pending = new Set<Plant>();
   let specs = new Map<number, string>();
   let drag: Drag | null = null;
@@ -189,6 +203,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           wind: new WindState(f.x),
           glowUntil: 0,
           bloomStart: -Infinity,
+          gustStart: -Infinity,
           seen: revision,
         });
         dirty = true;
@@ -259,6 +274,31 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
     if (!reduced.matches) time += dt;
+    const sweep = pendingSweep;
+    pendingSweep = undefined;
+    if (sweep && !reduced.matches) {
+      const { x0, y0, x1, y1 } = sweep;
+      const vx = clamp((x1 - x0) / Math.max(0.008, dt), -1400, 1400);
+      const radius = plantRadius(cssH);
+      const influence = Math.max(52, radius * 1.15);
+      for (const p of plants.values()) {
+        const held = drag?.started && drag.sid === p.foot.sid;
+        if (held || p.foot.alpha <= 0 || p.foot.scale <= 0) continue;
+        const dist = segmentPointDistance(
+          x0,
+          y0,
+          x1,
+          y1,
+          p.foot.x,
+          p.foot.y - radius * 0.55,
+        );
+        if (dist >= influence) continue;
+        const fall = (1 - dist / influence) ** 2;
+        const deltaV = clamp(vx * 0.032, -26, 26) * fall * p.base.windResponse;
+        if (p.wind.impulse(deltaV, time, held, reduced.matches))
+          p.gustStart = now;
+      }
+    }
     const speed = props().windSpeed ?? 0.6;
     windSpeed += (speed - windSpeed) * (1 - Math.exp(-dt * 5));
     if (Math.abs(speed - windSpeed) < 0.001) windSpeed = speed;
@@ -346,19 +386,29 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       cache.uploadDirty(press);
       dirty = false;
     }
-    const bloomBursts: BloomBurst[] = [];
+    const bloomBursts: BloomBurst[] = [],
+      gustBursts: BloomBurst[] = [];
     for (let i = 0; i < instances.length; i++) {
       const instance = instances[i]!;
-      const { placement: p, bloomStart } = plants.get(Number(instance.id))!;
+      const {
+        placement: p,
+        bloomStart,
+        gustStart,
+      } = plants.get(Number(instance.id))!;
       instance.pulse = p.constituents?.length
         ? breathing(instance.seed, instance.ambience)
         : p.pulse;
       instance.glow = p.glow ?? 0;
       instance.bend = (p.bend ?? 0) * amplitudes[i]!;
       const age = now - bloomStart;
+      const gustAge = now - gustStart;
+      // Only the lead bloom sheds pollen, even in a multi-stem arrangement.
+      const gust =
+        gustAge < GUST_DURATION &&
+        (instance.part === "single" || instances[i - 1]?.part === "back");
       if (
         !reduced.matches &&
-        age < BLOOM_DURATION &&
+        (age < BLOOM_DURATION || gust) &&
         instance.ambience &&
         instance.alpha > 0 &&
         instance.growth > 0
@@ -370,16 +420,23 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           instance.ambience.bioPattern,
         );
         const up = (ROOT_Y - crownY) * growth;
-        bloomBursts.push({
+        const crown = {
           x:
             footX +
             (crownX - ROOT_X) * growth +
             swayOffset(bend, plate.reach * growth, up),
           y: footY - up,
-          age: age / 1000,
           color: plate.ramps[9]!,
           seed,
-        });
+        };
+        if (age < BLOOM_DURATION)
+          bloomBursts.push({ ...crown, age: age / 1000 });
+        if (gust)
+          gustBursts.push({
+            ...crown,
+            age: gustAge / 1000,
+            seed: seed ^ 0x54ad,
+          });
       }
     }
     for (let i = effects.length - 1; i >= 0; i--) {
@@ -423,6 +480,31 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             }
           : undefined,
     });
+    if (gustBursts.length) {
+      // Sample five stable rays from each burst before its particles start fading.
+      // Keep their travel short and preserve one mark per pixel for stampMarks.
+      const occupied = new Set(marks.map(m => m.index));
+      for (const burst of gustBursts) {
+        let ray = 0;
+        appendBloomBursts(
+          (px, py, ink) => {
+            if (ray++ % 5 !== 0) return;
+            const x = Math.round(burst.x + (px - burst.x) * 0.5) + shakeX;
+            const y = Math.round(burst.y + (py - burst.y) * 0.5) + shakeY;
+            if (x < 0 || y < 0 || x >= width || y >= height) return;
+            const index = y * width + x;
+            if (occupied.has(index)) return;
+            occupied.add(index);
+            marks.push({
+              index,
+              color: markLight(ink, x, y, light),
+              groundOnly: false,
+            });
+          },
+          [burst],
+        );
+      }
+    }
     frame = { instances, marks, shakeX, shakeY, light, time };
     press.draw(frame);
   }
@@ -494,6 +576,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   }
   function down(e: PointerEvent) {
     if (drag || e.button !== 0) return;
+    pendingSweep = undefined;
     pointer = position(e);
     const { x, y } = pointer;
     const hit = pickInstance(
@@ -521,10 +604,23 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     };
     e.preventDefault();
   }
+  function leave() {
+    pointer = undefined;
+  }
   function move(e: PointerEvent) {
+    if (!e.isPrimary && e.pointerType === "touch") return;
+    const previous = pointer;
     pointer = position(e);
-    if (!drag || e.pointerId !== drag.pointer) return;
     const { x, y } = pointer;
+    if (!drag) {
+      if (previous && !reduced.matches && plants.size) {
+        pendingSweep ??= { x0: previous.x, y0: previous.y, x1: x, y1: y };
+        pendingSweep.x1 = x;
+        pendingSweep.y1 = y;
+      }
+      return;
+    }
+    if (e.pointerId !== drag.pointer) return;
     if (!drag.started) {
       if (Math.hypot(x - drag.originX, y - drag.originY) < DRAG_THRESHOLD)
         return;
@@ -591,6 +687,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   observer.observe(stage);
   stage.addEventListener("pointerdown", down);
   stage.addEventListener("pointermove", move);
+  stage.addEventListener("pointerleave", leave);
   stage.addEventListener("pointerup", up);
   stage.addEventListener("pointercancel", up);
   stage.addEventListener("lostpointercapture", up);
@@ -617,6 +714,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       cancelDrag();
       stage.removeEventListener("pointerdown", down);
       stage.removeEventListener("pointermove", move);
+      stage.removeEventListener("pointerleave", leave);
       stage.removeEventListener("pointerup", up);
       stage.removeEventListener("pointercancel", up);
       stage.removeEventListener("lostpointercapture", up);
