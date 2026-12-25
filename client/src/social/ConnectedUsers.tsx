@@ -1,47 +1,42 @@
-import { useMemo } from "react";
 import { useSession } from "../session/SessionProvider.tsx";
 import { useUsers } from "../spacetime/hooks.ts";
 import { buildColorMap, colorForIdentity } from "./Chat.tsx";
+import "./chat.css";
 
 export function ConnectedUsers() {
   const { conn } = useSession();
   const users = useUsers(conn);
-
-  const colorMap = useMemo(() => buildColorMap(users), [users]);
-  const online = users.filter(u => u.online);
+  const online = users.filter(user => user.online);
+  const colors = buildColorMap(online);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-      <div className="label" style={{ marginBottom: "0.25rem" }}>
-        Online ({online.length})
-      </div>
-      {online.map(user => (
-        <div
-          key={String(user.identity)}
-          className="log-entry"
-          style={{ display: "flex", alignItems: "center", gap: "1ch" }}
-        >
-          <span style={{ color: "var(--positive)", fontSize: "0.5rem" }}>
-            ●
-          </span>
-          <span
-            className="nick"
-            style={{ color: colorForIdentity(colorMap, String(user.identity)) }}
-          >
-            {user.name ?? String(user.identity).slice(0, 12)}
-          </span>
-        </div>
-      ))}
-      {online.length === 0 && (
-        <div
-          style={{
-            color: "var(--text-quaternary)",
-            fontSize: "var(--font-size-sm)",
-          }}
-        >
-          No one else is connected.
-        </div>
+    <section className="garden-presence">
+      <p className="garden-presence__count">
+        {online.length ? (
+          <>
+            <span className="dot-online" aria-hidden="true" />
+            {online.length} {online.length === 1 ? "gardener" : "gardeners"}{" "}
+            here now
+          </>
+        ) : (
+          "No one else here yet"
+        )}
+      </p>
+      {online.length > 0 && (
+        <ul className="garden-presence__names">
+          {online.map(user => {
+            const id = String(user.identity);
+            return (
+              <li
+                key={id}
+                className={`nick nick--${colorForIdentity(colors, id)}`}
+              >
+                {user.name ?? id.slice(0, 8)}
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </div>
+    </section>
   );
 }

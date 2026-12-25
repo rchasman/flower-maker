@@ -1,0 +1,46 @@
+@layer tokens, base, controls, shell, views;
+
+@layer tokens {
+  :root {
+    color-scheme: dark;
+
+    --ground: #090909;
+    --panel: #111111;
+    --raised: #161616;
+    --rule: #242424;
+    --rule-strong: #3a3a3a;
+    --field-rule: #6a6b5d;
+
+    --ink: #f5f4ef;
+    --ink-2: #b4b4b4;
+    --ink-3: #8a8a84;
+
+    --leaf: #81ad58;
+    --leaf-light: #c1e696;
+    --leaf-wash: rgb(129 173 88 / 0.12);
+    --danger: #f05336;
+    --danger-wash: rgb(240 83 54 / 0.12);
+
+    --font-serif: "Geist Serif", Georgia, "Times New Roman", serif;
+    --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-6: 24px;
+    --space-8: 32px;
+    --space-12: 48px;
+
+    --control-h: 36px;
+    --drawer-w: 380px;
+    --gutter: clamp(12px, 1.6vw, 24px);
+  }
+
+  @media (pointer: coarse) {
+    :root {
+      --control-h: 44px;
+    }
+  }
+}

@@ -1,221 +1,182 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import { useFlowerGrowth } from "../ai/useFlowerGrowth.ts";
+import {
+  loadWindPreset,
+  saveWindPreset,
+  WIND_SPEEDS,
+  type WindPreset,
+} from "../data/wind.ts";
 import { useSession } from "../session/SessionProvider.tsx";
+import { DEFAULT_MODEL } from "../settings/ModelPicker.tsx";
+import { ChatPanel } from "../social/ChatPanel.tsx";
+import {
+  inheritedMeta,
+  overridesBySession,
+  type ArrangementMeta,
+} from "../spacetime/arrangements.ts";
+import {
+  handleMerge,
+  isMySession,
+  toServerPosition,
+  wireToWasm,
+} from "../spacetime/bridge.ts";
 import {
   useFlowerSessions,
   useFlowerSpecs,
   usePartOverrides,
 } from "../spacetime/hooks.ts";
-import { PanelPopout } from "../ui/PanelPopout.tsx";
-import { TemplatePicker } from "./TemplatePicker.tsx";
-import { FlowerChat } from "../ai/FlowerChat.tsx";
-import { OrderFlow } from "../orders/OrderFlow.tsx";
-import { ActivityFeed } from "../orders/ActivityFeed.tsx";
-import { PartEditor, decodeOverride } from "./PartEditor.tsx";
-import { ModelPicker, DEFAULT_MODEL } from "../settings/ModelPicker.tsx";
-import { FlowerCanvas } from "./FlowerCanvas.tsx";
-import type { FlowerCanvasHandle } from "./FlowerCanvas.tsx";
+import { isVariant } from "../spacetime/types.ts";
+import { AppShell } from "../ui/AppShell.tsx";
+import { Drawer } from "../ui/Drawer.tsx";
+import {
+  drawerReducer,
+  initialDrawerState,
+  type DrawerPanel,
+} from "../ui/drawerState.ts";
 import { loadWasm, type GardenSim } from "../wasm/loader.ts";
 import { startLoop, stopLoop } from "../wasm/loop.ts";
-import {
-  wireToWasm,
-  handleMerge,
-  isMySession,
-  toServerPosition,
-} from "../spacetime/bridge.ts";
-import type { FlowerSession, FlowerPartOverride } from "../spacetime/types.ts";
-import { isVariant } from "../spacetime/types.ts";
-import { groupBy, setNestedValue, parseSpec } from "../lib/utils.ts";
-import { stringify } from "yaml";
-
-/** Merge field-level part overrides into a spec YAML string. */
-function applyFieldOverrides(
-  specYaml: string,
-  overrides: FlowerPartOverride[],
-): string {
-  const decoded = overrides
-    .filter(
-      o =>
-        !o.partPath.startsWith("constituent:") && o.partPath !== "arrangement",
-    )
-    .map(o => ({
-      path: o.partPath,
-      value: decodeOverride(o.partPath, o.overrideJson),
-    }))
-    .filter(o => o.value !== undefined);
-  if (decoded.length === 0) return specYaml;
-
-  const spec = decoded.reduce(
-    (acc, o) => setNestedValue(acc, o.path, o.value),
-    parseSpec(specYaml) ?? {},
-  );
-  return stringify(spec);
-}
+import { constituentsFrom } from "./ConstituentList.tsx";
+import { FieldBar } from "./FieldBar.tsx";
+import { FlowerCanvas, type FlowerCanvasHandle } from "./FlowerCanvas.tsx";
+import { GrowPanel } from "./GrowPanel.tsx";
+import { SpecimenPanel } from "./SpecimenPanel.tsx";
+import { StemsPanel } from "./StemsPanel.tsx";
+import "./designer.css";
 
 interface DesignerViewProps {
   onBackToGrid: () => void;
+  chatDraft: string;
+  onChatDraftChange: (value: string) => void;
 }
 
-type RightPanel = "order" | "parts";
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
 
-export function DesignerView({ onBackToGrid }: DesignerViewProps) {
+export function DesignerView({
+  onBackToGrid,
+  chatDraft,
+  onChatDraftChange,
+}: DesignerViewProps) {
   const { conn } = useSession();
   const sessions = useFlowerSessions(conn);
   const specs = useFlowerSpecs(conn);
   const partOverrides = usePartOverrides(conn);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [rightPanel, setRightPanel] = useState<RightPanel>("order");
+
+  const [drawer, dispatchDrawer] = useReducer(drawerReducer, null, () =>
+    initialDrawerState(
+      typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+    ),
+  );
   const [model, setModel] = useState(DEFAULT_MODEL);
-  const [flowerCount, setFlowerCount] = useState(0);
-  const [composeOpen, setComposeOpen] = useState(true);
-  const [canvasOpen, setCanvasOpen] = useState(false);
-  const wasmInitialized = useRef(false);
-  const canvasRef = useRef<FlowerCanvasHandle>(null);
+  const [windPreset, setWindPreset] = useState<WindPreset>(loadWindPreset);
+
   const simRef = useRef<GardenSim | null>(null);
+  const canvasRef = useRef<FlowerCanvasHandle>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const mergingRef = useRef<Set<number>>(new Set());
 
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedId(null);
-        return;
-      }
-      if (
-        (e.key === "Delete" || e.key === "Backspace") &&
-        selectedIdRef.current !== null
-      ) {
-        if (
-          (e.target as HTMLElement).tagName === "INPUT" ||
-          (e.target as HTMLElement).tagName === "TEXTAREA"
-        )
-          return;
-        void conn?.reducers.deleteSession({
-          sessionId: BigInt(selectedIdRef.current),
-        });
-        setSelectedId(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [conn]);
-
-  const mySessions = sessions.filter(
-    s => isVariant(s.status, "Designing") && isMySession(s),
-  );
-  const selected: FlowerSession | null =
-    mySessions.find(s => Number(s.id) === selectedId) ?? null;
-
-  const selectedSpec = selected
-    ? specs.find(s => s.sessionId === selected.id)
-    : null;
-
-  // Refs for stable access in callbacks (avoids stale closures)
-  const specsRef = useRef(specs);
-  specsRef.current = specs;
-  const sessionsRef = useRef(mySessions);
-  sessionsRef.current = mySessions;
-
-  // Streaming state: track multiple concurrent generations by genId
-  const streamingRef = useRef<
-    Map<
-      string,
-      {
-        sid: number | null;
-        spec: string | null;
-        prompt: string;
-        preExisting: Set<number>;
-        lastPushedSpec: string | null;
-      }
-    >
-  >(new Map());
-  const genCounter = useRef(0);
-  const claimedSidsRef = useRef(new Set<number>());
-
-  // A generation cannot learn the id of the session its createSession call
-  // made, so it claims the newest own session with the same prompt that did
-  // not exist when it started and that no other generation has claimed.
-  const resolveStreamingSid = useCallback(
-    (entry: {
-      sid: number | null;
-      prompt: string;
-      preExisting: Set<number>;
-    }) => {
-      if (entry.sid !== null) return entry.sid;
-      const candidates = sessionsRef.current.filter(
-        s =>
-          s.prompt === entry.prompt &&
-          !entry.preExisting.has(Number(s.id)) &&
-          !claimedSidsRef.current.has(Number(s.id)),
-      );
-      const newest = candidates[candidates.length - 1];
-      if (!newest) return null;
-      const sid = Number(newest.id);
-      claimedSidsRef.current.add(sid);
-      entry.sid = sid;
-      return sid;
-    },
-    [],
+  const ownSessions = useMemo(
+    () =>
+      sessions.filter(s => isMySession(s) && isVariant(s.status, "Designing")),
+    [sessions],
   );
 
-  // Push spec data to canvas whenever specs update, merging any streaming specs.
-  // Also persist specs to DB when SIDs are resolved here (fixes race condition).
-  useEffect(() => {
-    for (const entry of streamingRef.current.values()) {
-      if (entry.sid !== null || !entry.spec) continue;
-      const resolvedSid = resolveStreamingSid(entry);
-      if (resolvedSid === null) continue;
-      if (entry.spec !== entry.lastPushedSpec) {
-        entry.lastPushedSpec = entry.spec;
-        void conn?.reducers.updateFlowerSpec({
-          sessionId: BigInt(resolvedSid),
-          spec: entry.spec,
-        });
-      }
-    }
-
-    const specMap = specs.reduce<Map<number, string>>(
-      (acc, s) => acc.set(Number(s.sessionId), s.spec),
-      new Map(),
-    );
-    for (const entry of streamingRef.current.values()) {
-      if (entry.sid !== null && entry.spec) {
-        specMap.set(entry.sid, entry.spec);
-      }
-    }
-    const overridesBySid = groupBy(partOverrides, o => Number(o.sessionId));
-    for (const [sid, sidOverrides] of overridesBySid) {
-      const spec = specMap.get(sid);
-      if (spec) {
-        specMap.set(sid, applyFieldOverrides(spec, sidOverrides));
-      }
-    }
-    canvasRef.current?.setSpecMap(specMap);
-  }, [specs, mySessions.length, partOverrides, conn]);
+  const ownSessionIds = useMemo(
+    () => new Set(ownSessions.map(s => Number(s.id))),
+    [ownSessions],
+  );
 
   useEffect(() => {
-    if (!conn || wasmInitialized.current) return;
-    wasmInitialized.current = true;
+    dispatchDrawer({ type: "syncSessions", sids: ownSessionIds });
+  }, [ownSessionIds]);
+
+  const handleSpecMapChange = useCallback((map: Map<number, string>) => {
+    canvasRef.current?.setSpecMap(map);
+  }, []);
+
+  const {
+    growths,
+    activeCount,
+    grow,
+    dismissGrowth,
+    specMap: specBySessionId,
+  } = useFlowerGrowth({
+    conn,
+    model,
+    ownSessions,
+    specs,
+    overrides: partOverrides,
+    onSpecMapChange: handleSpecMapChange,
+  });
+
+  const overridesMap = useMemo(
+    () => overridesBySession(partOverrides),
+    [partOverrides],
+  );
+
+  const arrangementMetaMap = useMemo(() => {
+    const map = new Map<number, ArrangementMeta | null>();
+    for (const s of ownSessions) {
+      map.set(Number(s.id), inheritedMeta(String(s.id), overridesMap));
+    }
+    return map;
+  }, [ownSessions, overridesMap]);
+
+  const stemCount = useMemo(
+    () =>
+      ownSessions.reduce(
+        (sum, s) => sum + Math.max(1, Number(s.flowerCount) || 1),
+        0,
+      ),
+    [ownSessions],
+  );
+
+  const handleWindChange = useCallback((next: WindPreset) => {
+    setWindPreset(next);
+    saveWindPreset(next);
+  }, []);
+
+  // Wire SpacetimeDB and WASM physics loop once connected
+  useEffect(() => {
+    if (!conn) return;
+    let cancelled = false;
+    let unwire: (() => void) | undefined;
 
     void loadWasm().then(sim => {
+      if (cancelled) return;
       simRef.current = sim;
-      wireToWasm(conn, sim, {
+      unwire = wireToWasm(conn, sim, {
         setArrangement: (sid, flowers, meta) =>
           canvasRef.current?.setArrangement(sid, flowers, meta),
       });
       startLoop(sim, (pool, count) => {
-        setFlowerCount(count);
         canvasRef.current?.updateFlowers(pool, count);
       });
     });
 
     return () => {
+      cancelled = true;
+      unwire?.();
       stopLoop();
+      simRef.current = null;
     };
   }, [conn]);
-
-  /** flowers in a merge the server has not answered yet; neither can join another */
-  const mergingRef = useRef<Set<number>>(new Set());
 
   const merge = useCallback(
     (sidA: number, sidB: number, at: [number, number] | null) => {
@@ -227,8 +188,8 @@ export function DesignerView({ onBackToGrid }: DesignerViewProps) {
       merging.add(sidA);
       merging.add(sidB);
       void handleMerge(conn, sidA, sidB, at)
+        .catch(() => false)
         .then(merged => {
-          // A refused merge leaves the dropped plant where it was set down, solid again
           if (!merged) simRef.current?.hold(BigInt(sidA), false);
         })
         .finally(() => {
@@ -239,16 +200,17 @@ export function DesignerView({ onBackToGrid }: DesignerViewProps) {
     [conn],
   );
 
-  /** A flower dropped onto another on the canvas merges where it was dropped. */
   const handleMergeDrop = useCallback(
     (dragSid: number, targetSid: number, x: number, y: number) =>
       merge(dragSid, targetSid, toServerPosition(x, y)),
     [merge],
   );
 
-  /** A merge picked in the feed lands where its target stands. */
-  const handleFeedMerge = useCallback(
-    (sidA: number, sidB: number) => merge(sidA, sidB, null),
+  const handleFeedCombine = useCallback(
+    (source: number, target: number) => {
+      dispatchDrawer({ type: "finishCombine" });
+      merge(source, target, null);
+    },
     [merge],
   );
 
@@ -272,271 +234,244 @@ export function DesignerView({ onBackToGrid }: DesignerViewProps) {
     [conn],
   );
 
-  // ── Streaming generation handlers ──
+  const handleFlowerClick = useCallback(
+    (sid: number) => {
+      if (drawer.combineSource !== null) {
+        if (drawer.combineSource !== sid) {
+          handleFeedCombine(drawer.combineSource, sid);
+        } else {
+          dispatchDrawer({ type: "cancelCombine" });
+        }
+        return;
+      }
+      dispatchDrawer({ type: "selectFlower", sid });
+    },
+    [drawer.combineSource, handleFeedCombine],
+  );
 
-  const handleGenerationStart = useCallback(
-    (prompt: string): string => {
-      const genId = `gen-${++genCounter.current}-${Date.now()}`;
-      streamingRef.current.set(genId, {
-        sid: null,
-        spec: null,
-        prompt,
-        preExisting: new Set(sessionsRef.current.map(s => Number(s.id))),
-        lastPushedSpec: null,
+  const handleDelete = useCallback(
+    (sid: number) => {
+      if (!conn) return;
+      void conn.reducers.deleteSession({ sessionId: BigInt(sid) });
+      if (drawer.selectedId === sid) {
+        dispatchDrawer({ type: "clearSelection" });
+      }
+    },
+    [conn, drawer.selectedId],
+  );
+
+  const handleSplitConstituent = useCallback(
+    (sid: number, index: number) => {
+      if (!conn) return;
+      void conn.reducers.splitConstituent({
+        sessionId: BigInt(sid),
+        constituentIndex: index,
       });
-      void conn?.reducers.createSession({ prompt });
-      return genId;
     },
     [conn],
   );
 
-  const handleSpecProgress = useCallback(
-    (genId: string, spec: string) => {
-      const entry = streamingRef.current.get(genId);
-      if (!entry) return;
+  const handleRemoveConstituent = useCallback(
+    (sid: number, index: number) => {
+      if (!conn) return;
+      void conn.reducers.removeConstituent({
+        sessionId: BigInt(sid),
+        constituentIndex: index,
+      });
+    },
+    [conn],
+  );
 
-      entry.spec = spec;
-      resolveStreamingSid(entry);
+  const openGrowAndFocus = useCallback(() => {
+    dispatchDrawer({ type: "openPanel", panel: "grow" });
+    requestAnimationFrame(() => promptRef.current?.focus());
+  }, []);
 
-      if (entry.sid === null) return;
+  // Keyboard shortcuts: Escape cascades; G opens Grow; Delete/Backspace works only on stage or body
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        dispatchDrawer({ type: "escape" });
+        return;
+      }
+      if (isEditableElement(e.target)) return;
+      if (
+        (e.key === "g" || e.key === "G") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        openGrowAndFocus();
+        return;
+      }
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        drawer.selectedId !== null &&
+        (e.target === document.body ||
+          (e.target instanceof Node && stageRef.current?.contains(e.target)))
+      ) {
+        e.preventDefault();
+        handleDelete(drawer.selectedId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawer.selectedId, handleDelete, openGrowAndFocus]);
 
-      const specMap = specsRef.current.reduce<Map<number, string>>(
-        (acc, s) => acc.set(Number(s.sessionId), s.spec),
-        new Map(),
+  const selectedSession = useMemo(
+    () =>
+      drawer.selectedId !== null
+        ? (ownSessions.find(s => Number(s.id) === drawer.selectedId) ?? null)
+        : null,
+    [ownSessions, drawer.selectedId],
+  );
+
+  const selectedConstituents = useMemo(() => {
+    if (!selectedSession) return [];
+    const rows = overridesMap.get(String(selectedSession.id)) ?? [];
+    return constituentsFrom(rows);
+  }, [selectedSession, overridesMap]);
+
+  const navItems: readonly { id: DrawerPanel; label: string }[] = [
+    { id: "grow", label: "Grow" },
+    { id: "stems", label: "Stems" },
+    { id: "chat", label: "Chat" },
+  ];
+
+  const drawerNode = (() => {
+    if (drawer.panel === "grow") {
+      return (
+        <Drawer title="Grow" onClose={() => dispatchDrawer({ type: "close" })}>
+          <GrowPanel
+            model={model}
+            onModelChange={setModel}
+            disabled={!conn}
+            growths={growths}
+            onGrow={grow}
+            onInspect={sid => dispatchDrawer({ type: "selectFlower", sid })}
+            onDismissGrowth={dismissGrowth}
+            promptRef={promptRef}
+          />
+        </Drawer>
       );
-      for (const e of streamingRef.current.values()) {
-        if (e.sid !== null && e.spec) specMap.set(e.sid, e.spec);
+    }
+    if (drawer.panel === "stems") {
+      if (selectedSession) {
+        const sid = Number(selectedSession.id);
+        return (
+          <Drawer
+            title="Specimen"
+            onClose={() => dispatchDrawer({ type: "close" })}
+          >
+            <SpecimenPanel
+              session={selectedSession}
+              specYaml={specBySessionId.get(sid)}
+              constituents={selectedConstituents}
+              arrangementMeta={arrangementMetaMap.get(sid)}
+              onBackToAll={() => dispatchDrawer({ type: "clearSelection" })}
+              onCombine={id =>
+                dispatchDrawer({ type: "startCombine", sid: id })
+              }
+              onDelete={handleDelete}
+              onSplitConstituent={handleSplitConstituent}
+              onRemoveConstituent={handleRemoveConstituent}
+            />
+          </Drawer>
+        );
       }
-      canvasRef.current?.setSpecMap(specMap);
-
-      if (spec !== entry.lastPushedSpec) {
-        entry.lastPushedSpec = spec;
-        void conn?.reducers.updateFlowerSpec({
-          sessionId: BigInt(entry.sid),
-          spec,
-        });
-      }
-    },
-    [resolveStreamingSid, conn],
-  );
-
-  const handleFlowerGenerated = useCallback(
-    (genId: string, spec: string) => {
-      const entry = streamingRef.current.get(genId);
-      if (entry) {
-        // Final SID resolution attempt
-        resolveStreamingSid(entry);
-
-        // Persist the completed spec to DB — this is the authoritative save
-        if (entry.sid !== null) {
-          void conn?.reducers.updateFlowerSpec({
-            sessionId: BigInt(entry.sid),
-            spec,
-          });
-
-          // Update canvas immediately with the final spec — don't wait for
-          // the DB round-trip, otherwise the flower reverts to the last partial
-          // streaming spec between delete and subscription update.
-          entry.spec = spec;
-          const specMap = specsRef.current.reduce<Map<number, string>>(
-            (acc, s) => acc.set(Number(s.sessionId), s.spec),
-            new Map(),
-          );
-          for (const e of streamingRef.current.values()) {
-            if (e.sid !== null && e.spec) specMap.set(e.sid, e.spec);
-          }
-          canvasRef.current?.setSpecMap(specMap);
-        } else {
-          // SID still unresolved — defer until session appears in subscription
-          entry.spec = spec;
-          setTimeout(() => {
-            resolveStreamingSid(entry);
-            if (entry.sid !== null) {
-              void conn?.reducers.updateFlowerSpec({
-                sessionId: BigInt(entry.sid),
-                spec,
-              });
+      return (
+        <Drawer title="Stems" onClose={() => dispatchDrawer({ type: "close" })}>
+          <StemsPanel
+            sessions={ownSessions}
+            specBySessionId={specBySessionId}
+            overridesBySessionId={overridesMap}
+            arrangementMetaMap={arrangementMetaMap}
+            selectedId={drawer.selectedId}
+            combineSource={drawer.combineSource}
+            onSelect={sid => dispatchDrawer({ type: "selectFlower", sid })}
+            onStartCombine={sid =>
+              dispatchDrawer({ type: "startCombine", sid })
             }
-            streamingRef.current.delete(genId);
-          }, 3000);
-          return;
-        }
-      }
-      streamingRef.current.delete(genId);
-    },
-    [resolveStreamingSid, conn],
-  );
-
-  const handleGenerationFailed = useCallback(
-    (genId: string) => {
-      const entry = streamingRef.current.get(genId);
-      if (!entry) return;
-      const discard = () => {
-        const sid = resolveStreamingSid(entry);
-        const stillExists = sessionsRef.current.some(s => Number(s.id) === sid);
-        if (sid !== null && stillExists) {
-          void conn?.reducers.deleteSession({ sessionId: BigInt(sid) });
-        }
-        streamingRef.current.delete(genId);
-      };
-      if (resolveStreamingSid(entry) !== null) discard();
-      else setTimeout(discard, 2000);
-    },
-    [conn, resolveStreamingSid],
-  );
+            onCancelCombine={() => dispatchDrawer({ type: "cancelCombine" })}
+            onCombine={handleFeedCombine}
+            onDelete={handleDelete}
+            onSplitConstituent={handleSplitConstituent}
+            onRemoveConstituent={handleRemoveConstituent}
+          />
+        </Drawer>
+      );
+    }
+    if (drawer.panel === "chat") {
+      return (
+        <ChatPanel
+          onClose={() => dispatchDrawer({ type: "close" })}
+          draft={chatDraft}
+          onDraftChange={onChatDraftChange}
+        />
+      );
+    }
+    return null;
+  })();
 
   return (
-    <div
-      style={{
-        width: "100%",
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      {/* ── Top status bar ── */}
-      <div
-        style={{
-          padding: "0.5rem 1ch",
-          display: "flex",
-          alignItems: "center",
-          gap: "1.5ch",
-          borderBottom: "1px solid var(--border)",
-          background: "var(--surface)",
-          fontSize: "var(--font-size-xs)",
-        }}
-      >
-        <button
-          onClick={onBackToGrid}
-          className="btn"
-          style={{
-            padding: "0.125rem 0.75ch",
-            fontSize: "var(--font-size-xs)",
-          }}
-        >
-          ← Grid
-        </button>
-        <span className="wordmark">Designer</span>
-        <span className="label">
-          {flowerCount > 0 && `${flowerCount} flowers`}
-        </span>
-        <span style={{ marginLeft: "auto" }}>
-          <ModelPicker value={model} onChange={setModel} />
-        </span>
-      </div>
-
-      {/* ── Full-width canvas ── */}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          position: "relative",
-          background: "var(--surface)",
-        }}
-      >
-        <FlowerCanvas
-          ref={canvasRef}
-          selectedId={selectedId}
-          onFlowerClick={setSelectedId}
-          onFlowerDrag={handleFlowerDrag}
-          onFlowerHold={handleFlowerHold}
-          onFlowerDragEnd={handleFlowerDragEnd}
-          onMergeDrop={handleMergeDrop}
-        />
-      </div>
-
-      {/* ── COMPOSE popout (templates + AI generator) ── */}
-      <PanelPopout
-        label="Compose"
-        open={composeOpen}
-        onToggle={() => setComposeOpen(o => !o)}
-        position="bottom-left"
-        panelClassName="popout-panel--compose"
-      >
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-          <TemplatePicker
-            conn={conn}
-            model={model}
-            onGenerationStart={handleGenerationStart}
-            onSpecProgress={handleSpecProgress}
-            onFlowerGenerated={handleFlowerGenerated}
-            onGenerationFailed={handleGenerationFailed}
-          />
-        </div>
-        <FlowerChat
-          model={model}
-          onGenerationStart={handleGenerationStart}
-          onSpecProgress={handleSpecProgress}
-          onFlowerGenerated={handleFlowerGenerated}
-          onGenerationFailed={handleGenerationFailed}
-          compact
-        />
-      </PanelPopout>
-
-      {/* ── CANVAS popout (activity feed + order/taxonomy) ── */}
-      <PanelPopout
-        label="Canvas"
-        open={canvasOpen}
-        onToggle={() => setCanvasOpen(o => !o)}
-        position="top-right"
-        panelClassName="popout-panel--tall"
-      >
-        <div style={{ flex: "0 1 auto", maxHeight: "45%", overflow: "auto" }}>
-          <ActivityFeed
-            onMerge={handleFeedMerge}
-            onSelect={setSelectedId}
-            selectedId={selectedId}
-          />
-        </div>
-        <div className="tabs">
-          {(
-            [
-              ["order", "ORDER"],
-              ["parts", "TAXONOMY"],
-            ] as const
-          ).map(([key, label]) => (
+    <AppShell
+      topLeft={
+        <>
+          <span className="wordmark">flower-maker</span>
+          <button
+            type="button"
+            className="btn btn--quiet"
+            onClick={onBackToGrid}
+          >
+            ← Gardens
+          </button>
+        </>
+      }
+      topRight={
+        <nav className="shell__nav" aria-label="Garden panels">
+          {navItems.map(item => (
             <button
-              key={key}
-              onClick={() => setRightPanel(key)}
-              className="tab"
-              data-active={rightPanel === key ? "true" : undefined}
+              key={item.id}
+              type="button"
+              className="shell__nav-btn"
+              aria-pressed={drawer.panel === item.id}
+              onClick={() =>
+                dispatchDrawer({ type: "togglePanel", panel: item.id })
+              }
             >
-              {label}
+              {item.label}
+              {item.id === "grow" && activeCount > 0 ? (
+                <span className="growing-dot" aria-hidden="true" />
+              ) : null}
             </button>
           ))}
+        </nav>
+      }
+      stage={
+        <div ref={stageRef} className="app-view" tabIndex={-1}>
+          <FlowerCanvas
+            ref={canvasRef}
+            selectedId={drawer.selectedId}
+            windSpeed={WIND_SPEEDS[windPreset]}
+            onFlowerClick={handleFlowerClick}
+            onFlowerDrag={handleFlowerDrag}
+            onFlowerHold={handleFlowerHold}
+            onFlowerDragEnd={handleFlowerDragEnd}
+            onMergeDrop={handleMergeDrop}
+          />
         </div>
-        <div className="popout-body popout-body--padded">
-          {rightPanel === "order" && <OrderFlow session={selected} />}
-          {rightPanel === "parts" && selected && (
-            <PartEditor
-              sessionId={Number(selected.id)}
-              spec={selectedSpec?.spec ?? ""}
-              constituents={partOverrides
-                .filter(
-                  o =>
-                    o.sessionId === selected.id &&
-                    o.partPath.startsWith("constituent:"),
-                )
-                .map(o => ({
-                  index: parseInt(o.partPath.split(":")[1] ?? "0", 10),
-                  spec: o.overrideJson,
-                  forkedFrom: o.forkedFrom,
-                }))
-                .sort((a, b) => a.index - b.index)}
-            />
-          )}
-          {rightPanel === "parts" && !selected && (
-            <div
-              style={{
-                color: "var(--text-quaternary)",
-                fontSize: "var(--font-size-sm)",
-              }}
-            >
-              select a flower to edit parts.
-            </div>
-          )}
-        </div>
-      </PanelPopout>
-    </div>
+      }
+      drawer={drawerNode}
+      field={
+        <FieldBar
+          windPreset={windPreset}
+          onWindChange={handleWindChange}
+          stemCount={stemCount}
+          growingCount={activeCount}
+          onOpenGrow={openGrowAndFocus}
+        />
+      }
+    />
   );
 }

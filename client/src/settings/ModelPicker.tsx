@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { groupBy } from "../lib/utils.ts";
 
 export interface ModelConfig {
   id: string;
@@ -6,7 +6,7 @@ export interface ModelConfig {
   provider: string;
 }
 
-// Mirrored from api/config/models.ts — kept client-side to avoid cross-workspace import
+// Mirrored from api/config/models.ts, kept client-side to avoid cross-workspace import
 const MODELS: ModelConfig[] = [
   { id: "jev", fullName: "typesafe-ai/jev", provider: "typesafe-ai" },
   {
@@ -69,104 +69,32 @@ const MODELS: ModelConfig[] = [
 
 export const DEFAULT_MODEL = "typesafe-ai/jev";
 
-const PROVIDER_COLORS: Record<string, string> = {
-  anthropic: "#a78bfa",
-  openai: "#86efac",
-  google: "#93c5fd",
-  deepseek: "#60a5fa",
-  mistral: "#f97316",
-  minimax: "#f472b6",
-  moonshot: "#e879f9",
-  zhipu: "#34d399",
-  alibaba: "#fb923c",
-  "typesafe-ai": "#22d3ee",
-};
-
-// Group models by provider, preserving order
-function groupByProvider(
-  models: ModelConfig[],
-): Array<{ provider: string; models: ModelConfig[] }> {
-  const groups: Array<{ provider: string; models: ModelConfig[] }> = [];
-  const seen = new Set<string>();
-  for (const m of models) {
-    if (!seen.has(m.provider)) {
-      seen.add(m.provider);
-      groups.push({ provider: m.provider, models: [] });
-    }
-    groups.find(g => g.provider === m.provider)!.models.push(m);
-  }
-  return groups;
-}
+const groups = groupBy(MODELS, model => model.provider);
 
 interface ModelPickerProps {
-  value: string; // fullName
-  onChange: (fullName: string) => void;
+  value: string;
+  onChange: (model: string) => void;
+  id?: string;
 }
 
-export function ModelPicker({ value, onChange }: ModelPickerProps) {
-  const [open, setOpen] = useState(false);
-  const groups = groupByProvider(MODELS);
-  const current = MODELS.find(m => m.fullName === value);
-
+export function ModelPicker({ value, onChange, id }: ModelPickerProps) {
   return (
-    <div className="select">
-      <button onClick={() => setOpen(!open)} className="select-trigger">
-        <span
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: "50%",
-            background: current
-              ? (PROVIDER_COLORS[current.provider] ?? "var(--text-tertiary)")
-              : "var(--text-tertiary)",
-            flexShrink: 0,
-            display: "inline-block",
-          }}
-        />
-        <span
-          style={{
-            flex: 1,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {current?.id ?? value}
-        </span>
-        <span style={{ color: "var(--text-quaternary)" }}>
-          {open ? "▲" : "▼"}
-        </span>
-      </button>
-
-      {open && (
-        <div className="select-menu">
-          {groups.map(g => (
-            <div key={g.provider}>
-              <div
-                className="select-group-label"
-                style={{
-                  color: PROVIDER_COLORS[g.provider] ?? "var(--text-tertiary)",
-                }}
-              >
-                {g.provider}
-              </div>
-              {g.models.map(m => (
-                <button
-                  key={m.fullName}
-                  onClick={() => {
-                    onChange(m.fullName);
-                    setOpen(false);
-                  }}
-                  className="select-option"
-                  data-selected={m.fullName === value ? "true" : undefined}
-                >
-                  {m.id}
-                </button>
-              ))}
-            </div>
+    <select
+      id={id}
+      className="field-select"
+      aria-label="Model"
+      value={value}
+      onChange={e => onChange(e.target.value)}
+    >
+      {Array.from(groups, ([provider, models]) => (
+        <optgroup key={provider} label={provider}>
+          {models.map(model => (
+            <option key={model.fullName} value={model.fullName}>
+              {model.id}
+            </option>
           ))}
-        </div>
-      )}
-    </div>
+        </optgroup>
+      ))}
+    </select>
   );
 }
