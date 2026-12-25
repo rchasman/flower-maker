@@ -1,0 +1,90 @@
+namespace botanical
+
+priv const MARK_GROUND: u32 = 0x80000000
+priv const MARK_LIT: u32 = 0x40000000
+
+// Pixel indices occupy the low 30 bits until marks_finish. Slots are one-based.
+priv fn marks_put(x: i32, y: i32, color: u32, ground_only: bool, lit: bool, width: u32, height: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    if x < 0 || y < 0 || x.to_u32() >= width || y.to_u32() >= height { return count }
+    let index = x.to_u32() + y.to_u32() * width
+    let slot = slots[index]
+    let next = count
+    if slot == 0 {
+        next = count + 1
+        slots[index] = next
+        slot = next
+    } else if ground_only && (marks[2 * (slot - 1)] & MARK_GROUND) == 0 {
+        return count
+    }
+    let offset = 2 * (slot - 1)
+    let key = index
+    if ground_only { key = key | MARK_GROUND }
+    if lit { key = key | MARK_LIT }
+    marks[offset] = key
+    marks[offset + 1] = color
+    next
+}
+
+// TS stages [x, y, packed color, flags] quads in an Int32Array.
+@overflow(wrap)
+pub fn marks_plot(stage: [i32], width: u32, height: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    let next = count
+    for i in 0..(stage.len() / 4) {
+        let k = 4 * i
+        let flags = stage[k + 3]
+        next = marks_put(stage[k], stage[k + 1], stage[k + 2].to_u32(), (flags & 1) != 0, (flags & 2) != 0, width, height, mut slots, mut marks, next)
+    }
+    next
+}
+
+// Only visit occupied pixels. The ABI reserves palette, but mark_light uses packed inks.
+pub fn marks_finish(light: [i32], palette: [u32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    let has_light = light.len() > 0 && light[0] != 0
+    for pos in 0..count {
+        let k = 2 * pos
+        let key = marks[k]
+        let index = key & 0x3fffffff
+        if (key & MARK_LIT) != 0 {
+            marks[k] = index | (key & MARK_GROUND)
+            if has_light {
+                marks[k + 1] = mark_light(marks[k + 1], (index % width).to_i32(), (index / width).to_i32(), light)
+            }
+        }
+        slots[index] = 0
+    }
+    count
+}
+
+@inline
+@overflow(wrap)
+priv fn mark_grain(noise: [u8], x: i32, y: i32, seed: i32) -> f64 {
+    let i = (x + seed) & 63
+    let j = (y + (seed >> 8)) & 63
+    (noise[(i + 64 * j).to_u32()].to_f64() + 0.5) / 256.0
+}
+
+// cfg: footX, footY, width, height, shakeX, shakeY, halfW, ringInkIndex, seed.
+pub fn marks_contact(cfg: [i32], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    let x = cfg[0] + cfg[4]
+    let y = cfg[1] + cfg[5]
+    let width = cfg[2].to_u32()
+    let height = cfg[3].to_u32()
+    let half_w = cfg[6]
+    let ring = cfg[7]
+    let next = count
+    for j in -6i32..7 {
+        let v = j.to_f64() / 5.0
+        for i in -half_w..(half_w + 1) {
+            let u = i.to_f64() / half_w.to_f64()
+            let f = u * u + v * v
+            let ink = 6u32
+            if ring != 0 && (f - 0.86).abs() < 0.17 {
+                ink = ring.to_u32()
+            } else if mark_grain(noise, i, j, cfg[8]) >= 0.85 - f {
+                continue
+            }
+            next = marks_put(x + i, y + j, palette[ink], true, false, width, height, mut slots, mut marks, next)
+        }
+    }
+    next
+}

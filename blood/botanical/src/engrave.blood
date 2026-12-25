@@ -1,0 +1,290 @@
+namespace botanical
+
+priv const PRESS_W: i32 = 160
+priv const PRESS_H: i32 = 192
+priv const PRESS_PIXELS: i32 = PRESS_W * PRESS_H
+
+// canvasPress.ts patterns with more than one pass.
+priv const BIO_VEINS: i32 = 3
+priv const BIO_SPOTS: i32 = 4
+priv const BIO_EDGES: i32 = 5
+priv const BIO_STARS: i32 = 8
+
+@inline
+priv fn on_tile(x: i32, y: i32) -> bool {
+    x >= 0 && x < PRESS_W && y >= 0 && y < PRESS_H
+}
+
+@inline
+priv fn material_at(texels: [u32], x: i32, y: i32) -> u32 {
+    if on_tile(x, y) { texels[(y * PRESS_W + x).to_u64()] } else { 0 }
+}
+
+@inline
+priv fn grain_at(noise: [u8], x: i32, y: i32, seed: u32) -> f64 {
+    let col = (x + (seed & 63).to_i32()) & 63
+    let row = (y + ((seed >> 8) & 63).to_i32()) & 63
+    (noise[(col + 64 * row).to_u64()].to_f64() + 0.5) / 256.0
+}
+
+priv fn engrave_word(m: u32, qx: f64, qy: f64, seed: u32, grain: f64, x: f64, y: f64) -> u32 {
+    let organ = (m >> 12) & 15
+    let ramp = (m >> 8) & 7
+    let sun = -0.6 * x - 0.8 * y
+    let tone = (m & 255).to_f64() / 255.0 - 0.072 * sun + 0.05 * (qy / PRESS_H.to_f64() - 0.5)
+    let outline = if organ == 2 && tone > 0.84 { 4u32 } else { 0u32 }
+    if organ == 1 { tone = tone * 0.62 }
+    else if tone < 0.65 { tone = tone * 0.8 }
+    tone = tone - (m >> 24).to_f64() / 255.0 * 0.42
+    let threshold = if organ <= 3 {
+        0.5 + 0.46 * dsin((qx * x + qy * y) * 2.37 + (seed & 7).to_f64())
+    } else { grain }
+    let shade = clamp_f64(tone, 0.0, 1.0) * 3.0
+    let step = shade.floor()
+    let archival = step.to_u32() + if shade - step > threshold { 1u32 } else { 0u32 }
+    let distance = ((3.0 * tone - threshold) * 1024.0).ceil().to_i32()
+    ((distance & 65535).to_u32() << 16) | (organ << 12) | (ramp << 8) | outline | archival | 8
+}
+
+// Each pass reads only stronger shells. Diagonals refine the normal but cannot start a rim.
+priv fn edge_shells(texels: [u32], pixels: [u32], face: [u8], edges: bool, mut fields: [u32]) {
+    let dx = [-1i32, 1, 0, 0, -1, -1, 1, 1]
+    let dy = [0i32, 0, -1, 1, -1, 1, -1, 1]
+    for edge in [15u32, 8, 3] {
+        for pixel in pixels {
+            let i = pixel.to_u64()
+            if fields[i] >> 28 != 0 { continue }
+            let x = pixel.to_i32() % PRESS_W
+            let y = pixel.to_i32() / PRESS_W
+            let nx = 0i32
+            let ny = 0i32
+            let boundary = false
+            for k in 0..8 {
+                if k == 4 && !boundary { break }
+                let u = x + dx[k]
+                let v = y + dy[k]
+                if edge == 15 {
+                    let neighbor = material_at(texels, u, v)
+                    if edges && k < 4 && ((texels[i] ^ neighbor) & 0xf000) != 0 { fields[i] = 255 }
+                    if neighbor != 0 { continue }
+                } else if !on_tile(u, v) || fields[(v * PRESS_W + u).to_u64()] >> 28 <= edge {
+                    continue
+                }
+                boundary = true
+                nx = nx + dx[k]
+                ny = ny + dy[k]
+            }
+            if boundary {
+                let sector = face[((ny + 3) * 7 + nx + 3).to_u64()].to_u32()
+                fields[i] = fields[i] | (edge << 28) | (sector << 24)
+            }
+        }
+    }
+}
+
+@inline
+priv fn paint(texels: [u32], mut fields: [u32], x: i32, y: i32, value: u32) {
+    if material_at(texels, x, y) == 0 { return }
+    let i = (y * PRESS_W + x).to_u64()
+    if (fields[i] & 255) < value { fields[i] = (fields[i] & 0xffffff00) | value }
+}
+
+priv fn engrave_halo(texels: [u32], pixels: [u32], mut fields: [u32], near: u32, far: u32) {
+    for pixel in pixels {
+        if (fields[pixel.to_u64()] & 255) != 255 { continue }
+        let x = pixel.to_i32() % PRESS_W
+        let y = pixel.to_i32() / PRESS_W
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let d2 = dx * dx + dy * dy
+                if d2 <= 5 { paint(texels, mut fields, x + dx, y + dy, if d2 <= 2 { near } else { far }) }
+            }
+        }
+    }
+}
+
+priv fn ridge(texels: [u32], x: i32, y: i32, m: u32, px: f32, py: f32) -> bool {
+    let dx = js_round(px.to_f64())
+    let dy = js_round(py.to_f64())
+    let a = material_at(texels, x - dx, y - dy)
+    let b = material_at(texels, x + dx, y + dy)
+    if (((a ^ m) | (b ^ m)) & 0xf000) != 0 { return false }
+    let tone = m & 255
+    let left = a & 255
+    let right = b & 255
+    tone >= left && tone > right && 2 * tone - left - right >= 12
+}
+
+// Reuse the pixel list as a flood queue, retaining completed components at its
+// front. Only 0 and 255 are present initially, so 254 doubles as a visited bit.
+priv fn prune_ridges(mut fields: [u32], mut queue: [u32]) -> u64 {
+    let kept = 0u64
+    for i in 0..PRESS_PIXELS.to_u64() {
+        if (fields[i] & 255) != 255 { continue }
+        queue[kept] = i.to_u32()
+        fields[i] = fields[i] - 1
+        let end = kept + 1
+        let head = kept
+        while head < end {
+            let j = queue[head].to_i32()
+            head = head + 1
+            let x = j % PRESS_W
+            let y = j / PRESS_W
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    if !on_tile(x + dx, y + dy) { continue }
+                    let k = (j + dy * PRESS_W + dx).to_u64()
+                    if (fields[k] & 255) != 255 { continue }
+                    queue[end] = k.to_u32()
+                    end = end + 1
+                    fields[k] = fields[k] - 1
+                }
+            }
+        }
+        if end - kept < 5 {
+            for k in kept..end {
+                let j = queue[k].to_u64()
+                fields[j] = fields[j] & 0xffffff00
+            }
+        } else { kept = end }
+    }
+    for k in 0..kept {
+        let j = queue[k].to_u64()
+        fields[j] = fields[j] | 255
+    }
+    kept
+}
+
+priv fn photophores(texels: [u32], mut fields: [u32], points: [u32], stars: bool) {
+    for i in points {
+        let x = i.to_i32() % PRESS_W
+        let y = i.to_i32() / PRESS_W
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let d = (dx * dx + dy * dy).to_f64().sqrt()
+                let value = js_round(175.0 * smoothstep(1.6, 0.0, d) + 80.0 * smoothstep(2.8, 0.0, d))
+                paint(texels, mut fields, x + dx, y + dy, value.to_u32())
+            }
+        }
+        if !stars { continue }
+        for j in points {
+            if j >= i { break }
+            let dx = j.to_i32() % PRESS_W - x
+            let dy = j.to_i32() / PRESS_W - y
+            if dx * dx + dy * dy >= 18 * 18 { continue }
+            let steps = std.num.max(dx.abs(), dy.abs())
+            for k in 1i32..steps {
+                let u = x + js_round((dx * k).to_f64() / steps.to_f64())
+                let v = y + js_round((dy * k).to_f64() / steps.to_f64())
+                paint(texels, mut fields, u, v, 72)
+            }
+        }
+    }
+}
+
+priv fn stripes(dx: f64, dy: f64, d: f64, seed: u32) -> u32 {
+    let ux = if d != 0.0 { dx / d } else { 1.0 }
+    let uy = if d != 0.0 { dy / d } else { 0.0 }
+    let re = 1.0
+    let im = 0.0
+    for _ in 0u32..(6 + seed % 5) {
+        let next = re * ux - im * uy
+        im = re * uy + im * ux
+        re = next
+    }
+    js_round(255.0 * smoothstep(0.3, 1.0, re)).to_u32()
+}
+
+priv fn dendrites(noise: [u8], x: i32, y: i32, seed: u32) -> u32 {
+    let ridges = 0.0
+    for scale in [16i32, 8, 4] {
+        let u = x / scale
+        let v = y / scale
+        let fx = smoothstep(0.0, 1.0, x.to_f64() / scale.to_f64() - u.to_f64())
+        let fy = smoothstep(0.0, 1.0, y.to_f64() / scale.to_f64() - v.to_f64())
+        let top = grain_at(noise, u, v, seed) * (1.0 - fx) + grain_at(noise, u + 1, v, seed) * fx
+        let bottom = grain_at(noise, u, v + 1, seed) * (1.0 - fx) + grain_at(noise, u + 1, v + 1, seed) * fx
+        ridges = ridges + scale.to_f64() * (top * (1.0 - fy) + bottom * fy - 0.5).abs()
+    }
+    js_round(255.0 * smoothstep(5.0, 1.5, ridges)).to_u32()
+}
+
+// cfg holds inclusive bounds, the unsigned seed's bit pattern and the pattern ID.
+// Scratch needs one word per opaque pixel. The two crown coordinates are in thousandths.
+pub fn compute_engrave(texels: [u32], noise: [u8], perp_x: [f32], perp_y: [f32], face: [u8], cfg: [i32], mut words: [u32], mut fields: [u32], mut scratch: [u32], mut crown: [i32]) -> u32 {
+    let seed = cfg[4].to_u32()
+    let count = 0u64
+    let sum_x = 0i32
+    let sum_y = 0i32
+    let petals = 0i32
+    for i in 0..PRESS_PIXELS.to_u64() {
+        words[i] = 0
+        fields[i] = 0
+    }
+    for y in cfg[1]..=cfg[3] {
+        for x in cfg[0]..=cfg[2] {
+            let i = (y * PRESS_W + x).to_u64()
+            let m = texels[i]
+            if m == 0 { continue }
+            scratch[count] = i.to_u32()
+            count = count + 1
+            if ((m >> 12) & 15) == 4 {
+                sum_x = sum_x + x
+                sum_y = sum_y + y
+                petals = petals + 1
+            }
+            let angle = ((m >> 16) & 255).to_u64()
+            words[i] = engrave_word(m, x.to_f64(), y.to_f64(), seed, grain_at(noise, x, y, seed), perp_x[angle].to_f64(), perp_y[angle].to_f64())
+        }
+    }
+    let cx = if petals > 0 { js_round(sum_x.to_f64() / petals.to_f64()) } else { PRESS_W / 2 }
+    let cy = if petals > 0 { js_round(sum_y.to_f64() / petals.to_f64()) } else { cfg[1] }
+    crown[0] = cx * 1000
+    crown[1] = cy * 1000
+    let pattern = cfg[5]
+    edge_shells(texels, scratch[0..count], face, pattern == BIO_EDGES, mut fields)
+    let points = 0u64
+    for k in 0..count {
+        let pixel = scratch[k].to_i32()
+        let i = pixel.to_u64()
+        let m = texels[i]
+        let x = pixel % PRESS_W
+        let y = pixel / PRESS_W
+        let dx = (x - cx).to_f64()
+        let dy = (y - cy).to_f64()
+        let d = (dx * dx + dy * dy).sqrt()
+        let angle = ((m >> 16) & 255).to_u64()
+        let film = js_round(2.0 * angle.to_f64() + 5.0 * d + (m & 255).to_f64() / 2.0) & 255
+        let wave = js_round(d * 7.0) & 255
+        let organ = (m >> 12) & 15
+        // None, Whole, Pulse, Veins, Spots, Edges, Rings, Stripes, Constellation, Fractal.
+        let bio = match pattern {
+            1 | 2 => if organ >= 4 { 210u32 } else { 85u32 },
+            3 => if ridge(texels, x, y, m, perp_x[angle], perp_y[angle]) { 255u32 } else { 0u32 },
+            4 | 8 => {
+                // Compact the points into the consumed part of the pixel list.
+                let grain = grain_at(noise, x, y, seed) * 256.0
+                if (pattern == BIO_SPOTS && organ >= 2 && grain < 3.0) || (pattern == BIO_STARS && organ == 4 && grain < 1.0) {
+                    scratch[points] = pixel.to_u32()
+                    points = points + 1
+                }
+                0u32
+            },
+            6 => {
+                let delta = (d - 9.0 * js_round(d / 9.0).to_f64()).abs()
+                js_round(255.0 * smoothstep(2.0, 0.0, delta)).to_u32()
+            },
+            7 => stripes(dx, dy, d, seed),
+            9 => dendrites(noise, x, y, seed),
+            _ => 0u32,
+        }
+        fields[i] = fields[i] | (film.to_u32() << 16) | (wave.to_u32() << 8) | bio
+    }
+    if pattern == BIO_VEINS {
+        let kept = prune_ridges(mut fields, mut scratch)
+        engrave_halo(texels, scratch[0..kept], mut fields, 96, 32)
+    }
+    if pattern == BIO_EDGES { engrave_halo(texels, scratch[0..count], mut fields, 110, 40) }
+    if points > 0 { photophores(texels, mut fields, scratch[0..points], pattern == BIO_STARS) }
+    count.to_u32()
+}
