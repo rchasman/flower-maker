@@ -9,8 +9,9 @@ import {
   type LightMode,
 } from "./lighting.ts";
 import { grainAt } from "./noise.ts";
+import { dna01 } from "./raster.ts";
 import { getSilhouette } from "./silhouette.ts";
-import { swayOffset } from "./wind.ts";
+import { segmentPointDistance, swayOffset, WindState } from "./wind.ts";
 import { packRgba, PALETTE } from "./inks.ts";
 import { buildMarks, type MarkPixel } from "./marks.ts";
 import { expandInstances, type Instance } from "./placement.ts";
@@ -176,6 +177,31 @@ test("Solar grain stays locked to screen pixels under opposite bends", () => {
           0.6,
       ),
     ).toBeTrue();
+  }
+});
+test("plume refresh is staggered, deterministic and independent of screen-space wind", () => {
+  for (const aura of ["Shadow", "Ethereal"]) {
+    const p = flower(aura);
+    p.ambience!.auraSpeed = 2;
+    const phase = dna01(p.seed, 711);
+    const start = (5 - phase) / 15;
+    const render = (dt: number, bend = p.bend) =>
+      buildMarks(view, [{ ...p, bend }], { time: start + dt });
+    const initial = render(0.001);
+    checkFrame(initial);
+    expect(render(0.065)).toEqual(initial);
+    const bent = render(0.035, -8);
+    expect(pixels(bent)).not.toBe(pixels(initial));
+    const cap = aura === "Shadow" ? 0.56 : 0.42;
+    expect(
+      bent.every(
+        ({ index }) =>
+          grainAt(index % view.width, Math.floor(index / view.width), 0x51a7) <
+          cap,
+      ),
+    ).toBeTrue();
+    expect(render(0.068)).not.toEqual(initial);
+    expect(render(0.04)).toEqual(initial);
   }
 });
 test("strike locations change at most three times per second and hold while frozen", () => {
@@ -368,17 +394,65 @@ test("benchmark warm buildMarks for 1, 8 and 24 aura plants", () => {
   for (const count of [1, 8, 24]) {
     const plants = Array.from({ length: count }, (_, i) => ({
       ...flower(AURA_KINDS[i % AURA_KINDS.length]),
+      seed: plant.seed + i,
       footX: 80 + 150 * (i % 6),
       footY: 220 + 245 * Math.floor(i / 6),
     }));
     const bed = { width: 960, height: 1000 };
-    buildMarks(bed, plants);
-    const start = performance.now(),
-      marks = buildMarks(bed, plants, { time: 0.48 });
-    console.info(
-      `buildMarks ${count}: ${(performance.now() - start).toFixed(2)} ms`,
-    );
+    const samples: number[] = [];
+    let marks: MarkPixel[] = [];
+    for (let frame = 0; frame < 48; frame++) {
+      const start = performance.now();
+      marks = buildMarks(bed, plants, { time: frame / 60 });
+      if (frame >= 16) samples.push(performance.now() - start);
+    }
+    const mean = samples.reduce((sum, ms) => sum + ms, 0) / samples.length;
+    console.info(`buildMarks ${count}: ${mean.toFixed(2)} ms`);
+    if (count === 24) expect(mean).toBeLessThanOrEqual(4);
     checkFrame(marks, bed);
     expect(marks.every(m => m.groundOnly && m.color !== tint)).toBeTrue();
   }
+});
+
+test("cursor sweep uses the nearest point on the finite segment", () => {
+  expect(segmentPointDistance(0, 0, 6, 8, 7, 1)).toBeCloseTo(5);
+  expect(segmentPointDistance(0, 0, 6, 8, -3, -4)).toBe(5);
+  expect(segmentPointDistance(0, 0, 6, 8, 9, 12)).toBe(5);
+  expect(segmentPointDistance(3, 4, 3, 4, 0, 0)).toBe(5);
+});
+
+test("cursor wind oscillates and settles smoothly without ambient wind", () => {
+  const state = new WindState(10);
+  const tick = (i: number) => state.update(10, i / 60, 1 / 60, false, 0);
+  expect(tick(0)).toBe(0);
+  expect(state.impulse(36, 0)).toBeTrue();
+  const bends = Array.from({ length: 300 }, (_, i) => tick(i + 1));
+  expect(Math.max(...bends)).toBeGreaterThan(3);
+  expect(Math.min(...bends)).toBeLessThan(-1);
+  expect(Math.max(...bends.slice(60))).toBeGreaterThan(0.2);
+  expect(
+    bends.every((x, i) => Math.abs(x - (bends[i - 1] ?? 0)) < 0.61),
+  ).toBeTrue();
+  expect(Math.max(...bends.slice(-30).map(Math.abs))).toBeLessThan(0.002);
+});
+
+test("held and reduced-motion plants ignore sweeps without storing a delayed gust", () => {
+  const state = new WindState(10);
+  expect(state.impulse(30, 0, true)).toBeFalse();
+  expect(state.impulse(30, 0, false, true)).toBeFalse();
+  expect(state.update(10, 0.01, 0.01, false, 0)).toBe(0);
+  expect(state.impulse(30, 0.02)).toBeTrue();
+  expect(state.update(10, 0.03, 0.01, false, 1, 1, true)).toBe(0);
+  expect(state.update(10, 0.04, 0.01, false, 0)).toBe(0);
+});
+
+test("gust bursts cool down per plant, not per sweep or direction", () => {
+  const a = new WindState(0),
+    b = new WindState(1);
+  expect(a.impulse(7, 0)).toBeFalse();
+  expect(a.impulse(-8, 0)).toBeTrue();
+  expect(a.impulse(15, 0.64)).toBeFalse();
+  expect(b.impulse(15, 0.64)).toBeTrue();
+  expect(a.impulse(-15, 0.65)).toBeTrue();
+  expect(b.impulse(15, 1)).toBeFalse();
 });

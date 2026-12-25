@@ -17,14 +17,47 @@ export function windBend(
   const tremor = Math.max(0, response - 1.2) * 0.14 * Math.sin(phase * 6.1);
   return 4.5 * windSpeed * response * (0.25 + Math.sin(phase) * gust + tremor);
 }
+export function segmentPointDistance(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  px: number,
+  py: number,
+) {
+  const dx = x1 - x0,
+    dy = y1 - y0,
+    len2 = dx * dx + dy * dy;
+  const u = len2 > 1e-6 ? clamp(((px - x0) * dx + (py - y0) * dy) / len2) : 0;
+  return Math.hypot(px - (x0 + u * dx), py - (y0 + u * dy));
+}
 export class WindState {
   windX: number;
   private x: number;
   private amplitude = 1;
   private velocity = 0;
   private lean = 0;
+  private gustDisp = 0;
+  private gustVel = 0;
+  private lastBurstAt = -10;
   constructor(x: number) {
     this.x = this.windX = x;
+  }
+  /** Inject a cursor-sweep velocity impulse; returns true if strong enough to shed motes. */
+  impulse(
+    deltaV: number,
+    now: number,
+    held = false,
+    reducedMotion = false,
+    cooldown = 0.65,
+  ): boolean {
+    if (held || reducedMotion || !deltaV) return false;
+    this.gustVel = clamp(this.gustVel + deltaV, -42, 42);
+    if (Math.abs(deltaV) >= 8 && now - this.lastBurstAt >= cooldown) {
+      this.lastBurstAt = now;
+      return true;
+    }
+    return false;
   }
   update(
     x: number,
@@ -45,10 +78,18 @@ export class WindState {
     this.velocity += (drag - this.lean) * 165 * dt;
     this.velocity *= Math.exp(-dt * 15);
     this.lean = clamp(this.lean + this.velocity * dt, -10, 10);
-    if (!windSpeed || reducedMotion) return 0;
-    return (
-      this.amplitude * windBend(time, this.windX, windSpeed, response) +
-      this.lean
-    );
+    if (reducedMotion) {
+      this.gustDisp = 0;
+      this.gustVel = 0;
+      return 0;
+    }
+    // Underdamped spring so cursor sweeps leave a lively botanical sway tail.
+    this.gustVel += -this.gustDisp * 34 * dt;
+    this.gustVel *= Math.exp(-dt * 3.8);
+    this.gustDisp = clamp(this.gustDisp + this.gustVel * dt, -12, 12);
+    const ambient = windSpeed
+      ? this.amplitude * windBend(time, this.windX, windSpeed, response)
+      : 0;
+    return clamp(ambient + this.lean + this.gustDisp, -16, 16);
   }
 }

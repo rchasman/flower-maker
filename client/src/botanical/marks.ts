@@ -33,6 +33,12 @@ export interface MarkOptions {
   bloomBursts?: readonly BloomBurst[];
   effects?: readonly MergeEffectState[];
 }
+// Reuse the working planes, but never expose them to callers retaining a frame.
+let colors = new Uint32Array(0),
+  flags = new Uint8Array(0),
+  stamps = new Uint32Array(0),
+  touched = new Int32Array(0),
+  frameStamp = 0;
 export function buildMarks(
   view: PressView,
   instances: readonly Instance[],
@@ -40,14 +46,32 @@ export function buildMarks(
 ) {
   const { width, height } = view,
     { time = 0, shakeX = 0, shakeY = 0 } = options;
-  const marks = new Map<number, MarkPixel>();
+  const size = width * height,
+    dx = Math.round(shakeX),
+    dy = Math.round(shakeY);
+  if (size > stamps.length) {
+    colors = new Uint32Array(size);
+    flags = new Uint8Array(size);
+    stamps = new Uint32Array(size);
+    touched = new Int32Array(size);
+  }
+  if (frameStamp === 0xffffffff) {
+    stamps.fill(0);
+    frameStamp = 0;
+  }
+  frameStamp++;
+  let touchedCount = 0;
   function put(x: number, y: number, color: number, groundOnly = false) {
-    x = Math.round(x) + Math.round(shakeX);
-    y = Math.round(y) + Math.round(shakeY);
+    x = Math.round(x) + dx;
+    y = Math.round(y) + dy;
     if (x < 0 || x >= width || y < 0 || y >= height) return;
     const index = x + y * width;
-    if (groundOnly && marks.get(index)?.groundOnly === false) return;
-    marks.set(index, { index, color, groundOnly });
+    if (stamps[index] !== frameStamp) {
+      stamps[index] = frameStamp;
+      touched[touchedCount++] = index;
+    } else if (groundOnly && flags[index] === 0) return;
+    colors[index] = color;
+    flags[index] = groundOnly ? 1 : 0;
   }
   for (const p of instances) {
     const { footX: x, footY: y, id, seed } = p;
@@ -71,18 +95,20 @@ export function buildMarks(
     p =>
       p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel",
   );
-  const lit: Plot = (x, y, color, behind) =>
-    put(
-      x,
-      y,
-      markLight(
-        color,
-        Math.round(x) + Math.round(shakeX),
-        Math.round(y) + Math.round(shakeY),
-        options.light,
-      ),
-      behind,
-    );
+  const lit: Plot = !options.light?.[0]
+    ? put
+    : (x, y, color, behind) =>
+        put(
+          x,
+          y,
+          markLight(
+            color,
+            Math.round(x) + dx,
+            Math.round(y) + dy,
+            options.light,
+          ),
+          behind,
+        );
   for (const p of plants) appendAuraMarks(lit, p, time);
   for (const p of plants) {
     appendParticleMarks(lit, p, time);
@@ -111,5 +137,13 @@ export function buildMarks(
       put(p.x, p.y, color);
       if (p.scale > 0.75) put(p.x + 1, p.y, color);
     }
-  return [...marks.values()];
+  const marks: MarkPixel[] = [];
+  for (const index of touched.subarray(0, touchedCount)) {
+    marks.push({
+      index,
+      color: colors[index]!,
+      groundOnly: flags[index] === 1,
+    });
+  }
+  return marks;
 }
