@@ -9,7 +9,7 @@ import {
   mixInk,
   type LightUniform,
 } from "./lighting.ts";
-import { grainAt } from "./noise.ts";
+import { grainAt, NOISE } from "./noise.ts";
 import { instanceBounds, materialAt, type Instance } from "./placement.ts";
 import { clamp, smooth, tau } from "./raster.ts";
 import { swayOffset } from "./wind.ts";
@@ -426,6 +426,58 @@ function resolve(
   if (e > 191) ink = mixInk(ink, bioCore, (e - 191) * 2);
   return ink;
 }
+// Match the raw noise bytes and signed integer division in press.wgsl.
+function noiseByte(x: number, y: number, seed: number) {
+  return NOISE[((x + seed) & 63) + 64 * ((y + (seed >>> 8)) & 63)]!;
+}
+function splatShadow(
+  pixels: Uint32Array,
+  visibility: Uint32Array,
+  view: PressView,
+  p: Instance,
+  plate: Plate,
+  light: LightUniform,
+  footX: number,
+  footY: number,
+) {
+  const { width, height } = view;
+  const { growth, seed } = p;
+  const alpha = Math.ceil(p.alpha * 256 - 0.5);
+  const horizon = Math.max(Math.trunc((height * 34) / 100), footY - 3);
+  let shX = 56,
+    shY = 22;
+  if (light[0] === 3) {
+    const dx = footX - light[2]!,
+      dy = footY - light[3]!;
+    const dist = Math.max(24, Math.abs(dx) + Math.abs(dy));
+    shX = clamp(Math.trunc((dx * 85) / dist), -85, 85);
+    shY = clamp(14 + Math.trunc((dy * 32) / dist), 6, 38);
+  } else if (light[0] === 5) {
+    shX = -72;
+    shY = 26;
+  }
+  const { left, top, right, bottom } = instanceBounds(p);
+  for (let v = top; v < bottom; v++) {
+    const up = Math.max(0, -v);
+    const y = footY + Math.trunc((up * shY) / 100);
+    if (y < horizon || y >= height) continue;
+    const x0 =
+      footX +
+      swayOffset(p.bend, plate.reach * growth, -v) +
+      Math.trunc((up * shX) / 100);
+    const qy = ROOT_Y + Math.floor(v / growth + 0.5);
+    for (let u = Math.max(left, -x0); u < Math.min(right, width - x0); u++) {
+      const x = x0 + u,
+        index = y * width + x;
+      if (visibility[index] || noiseByte(x, y, 0x54ad) >= 142) continue;
+      const qx = ROOT_X + Math.floor(u / growth + 0.5);
+      if (materialAt(plate, qx, qy) && noiseByte(qx, qy, seed) < alpha) {
+        visibility[index] = 1;
+        pixels[index] = mixInk(pixels[index]!, PALETTE[6]!, 168);
+      }
+    }
+  }
+}
 export function composeFrame(
   outPixels: Uint32Array,
   visibility: Uint32Array,
@@ -440,6 +492,19 @@ export function composeFrame(
   const { width, height } = view,
     sx = Math.round(frame.shakeX ?? 0),
     sy = Math.round(frame.shakeY ?? 0);
+  for (const p of frame.instances) {
+    if (p.growth <= 0 || p.alpha <= 0) continue;
+    splatShadow(
+      outPixels,
+      visibility,
+      view,
+      p,
+      plates[p.tile] ?? p.plate,
+      light,
+      p.footX + sx,
+      p.footY + sy,
+    );
+  }
   for (let i = 0; i < frame.instances.length; i++) {
     const p = frame.instances[i]!,
       plate = plates[p.tile] ?? p.plate,
@@ -460,7 +525,7 @@ export function composeFrame(
         const grain = grainAt(qx, qy, seed);
         if (grain >= alpha) continue;
         const index = y * width + x0 + u;
-        visibility[index] = i + 1;
+        visibility[index] = i + 2;
         outPixels[index] = resolve(
           m,
           engraving.fields[qy * TILE_W + qx]!,
@@ -478,11 +543,12 @@ export function composeFrame(
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++) {
         const index = y * width + x;
-        if (!visibility[index])
-          outPixels[index] = groundLight(ground[index]!, x, y, light);
+        if (visibility[index]! <= 1)
+          outPixels[index] = groundLight(outPixels[index]!, x, y, light);
       }
   for (const m of frame.marks ?? [])
-    if (!m.groundOnly || !visibility[m.index]) outPixels[m.index] = m.color;
+    if (!m.groundOnly || visibility[m.index]! <= 1)
+      outPixels[m.index] = m.color;
 }
 export function createCanvasPress(): Press {
   const canvas = document.createElement("canvas"),
