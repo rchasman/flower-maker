@@ -10,6 +10,7 @@ import {
   tau,
 } from "./raster.ts";
 import { grainAt } from "./noise.ts";
+import { drawExotic } from "./habitsExotic.ts";
 import type { Pose } from "./ontogeny.ts";
 import type { PlantTraits } from "./traits.ts";
 
@@ -393,5 +394,9 @@ export function drawHabit(r: Raster, t: PlantTraits, p: Pose, dir: number) {
       return horsetail(r, t, p);
     case "salicornia":
       return salicornia(r, p);
+    case "flower":
+      return;
+    default:
+      return drawExotic(r, t, p, dir);
   }
 }

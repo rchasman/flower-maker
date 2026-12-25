@@ -8,6 +8,7 @@ import {
   FUSION_KINDS,
   STEM_STYLES,
   VARIEGATION_KINDS,
+  VEIN_PATTERNS,
   SERRATIONS,
   BRANCH_PATTERNS,
   EDGE_STYLES,
@@ -70,6 +71,7 @@ export interface PlantTraits {
     droop: number;
     serration: string;
     variegation: string;
+    veins: string;
   };
   inflorescence: {
     kind: string;
@@ -133,11 +135,16 @@ const variants: Record<string, readonly string[]> = {
   style: STEM_STYLES,
   branching: BRANCH_PATTERNS,
   serration: SERRATIONS,
+  vein_pattern: VEIN_PATTERNS,
   edge_style: EDGE_STYLES,
   kind: [
     ...kinds,
     ...FUSION_KINDS,
     ...VARIEGATION_KINDS,
+    "Striped",
+    "Spotted",
+    "Edged",
+    "Marbled",
     ...Object.keys(patterns),
   ],
 };
@@ -252,10 +259,16 @@ export function parsePlantTraits(
     largest.shape,
     largest.count,
     fused,
+    parsed.length,
   );
-  const pendant = form === "foxglove" || form === "bleeding_heart";
+  const pendant = ["foxglove", "bleeding_heart", "fuchsia"].includes(form);
   let kind = isVariant(kinds, info.kind) ? info.kind : "Solitary";
-  if (pendant) kind = "Raceme";
+  if (kind !== "Spray") {
+    if (pendant) kind = "Raceme";
+    else if (["allium", "banksia", "dandelion", "protea"].includes(form))
+      kind = "Capitulum";
+    else if (["spathe", "rose", "tulip"].includes(form)) kind = "Solitary";
+  }
   const single = kind === "Solitary" || kind === "Capitulum";
   const defaultHeads = pendant ? 5 : 11;
   const heads = single
@@ -282,14 +295,12 @@ export function parsePlantTraits(
     gradient.at(-1) ??
     color(outer.color) ??
     unpackRgb(PALETTE[pigments[form] ?? fallback]!);
-  const base =
-    (layers.length > 1 ? stops(layers.at(-1)?.color).at(-1) : undefined) ??
-    gradient[0] ??
-    tip;
+  const inner = layers.length > 1 ? stops(layers.at(-1)?.color) : [];
+  const base = inner[0] ?? gradient[0] ?? tip;
   const green = unpackRgb(PALETTE[9]!),
     gold = unpackRgb(PALETTE[13]!);
   const ramps = new Uint32Array(32);
-  const colors = [
+  const colors: RGB[] = [
     stops(leaf.color).at(-1) ?? green,
     color(stem.color) ?? green,
     tip,
@@ -298,9 +309,49 @@ export function parsePlantTraits(
     color(stamens[0]?.anther_color) ?? gold,
     color(obj(repro.pistil).color) ?? unpackRgb(PALETTE[14]!),
     color(variegation.color) ??
-      color(rows(structure.sepals)[0]?.color) ??
+      (text(variegation.kind) && variegation.kind !== "None"
+        ? unpackRgb(PALETTE[12]!)
+        : color(rows(structure.sepals)[0]?.color)) ??
       green,
   ];
+  const contrast = (a: RGB, b: RGB) =>
+    Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b) > 32;
+  const twoTone = contrast(tip, base);
+  const scarlet = { r: 226, g: 44, b: 54 },
+    ivory = { r: 246, g: 248, b: 235 };
+  const pollen = { r: 255, g: 193, b: 31 };
+  if (!twoTone) {
+    if (form === "hibiscus") colors[3] = { r: 88, g: 12, b: 47 };
+    if (form === "fuchsia")
+      colors[3] = tip.r > tip.b ? { r: 86, g: 44, b: 171 } : ivory;
+    if (form === "heliconia") colors[2] = scarlet;
+    if (form === "slipper") {
+      colors[2] = { r: 224, g: 227, b: 148 };
+      colors[3] = { r: 168, g: 51, b: 73 };
+    }
+    if (habit === "flytrap" || habit === "pitcher") colors[2] = scarlet;
+    if (habit === "ghost_pipe") colors[2] = { r: 226, g: 239, b: 246 };
+    if (habit === "cactus") colors[2] = { r: 254, g: 68, b: 121 };
+    if (habit === "bonsai")
+      colors[2] = /ginkgo/i.test(identity)
+        ? pollen
+        : { r: 255, g: 186, b: 211 };
+  }
+  if (form === "hibiscus" && (!pattern.kind || pattern.kind === "None"))
+    colors[4] = { r: 76, g: 12, b: 40 };
+  if (!color(stamens[0]?.anther_color)) {
+    if (["spathe", "hibiscus"].includes(form) || habit === "cactus")
+      colors[5] = pollen;
+    if (form === "heliconia") colors[5] = { r: 229, g: 239, b: 56 };
+  }
+  if (habit === "flytrap" || habit === "pitcher" || habit === "cactus")
+    colors[0] = { r: 28, g: 139, b: 83 };
+  if (habit === "bonsai") colors[1] = { r: 94, g: 54, b: 37 };
+  if (habit === "agave") {
+    colors[0] = { r: 84, g: 158, b: 164 };
+    if (!variegation.kind || variegation.kind === "None")
+      colors[7] = { r: 52, g: 38, b: 37 };
+  }
   colors.forEach((c, i) =>
     ramps.set(i < 2 ? foliageRamp(c) : inkRamp(c), 4 * i),
   );
@@ -318,7 +369,15 @@ export function parsePlantTraits(
     ramps.set(inkRamp({ r: 255, g: 251, b: 239 }), 16);
   if (habit === "reed" || habit === "moss")
     ramps.set(inkRamp({ r: 155, g: 83, b: 46 }), 12);
-  const L = oklch(tip).l;
+  const L = oklch(colors[2]!).l;
+  const drops = rows(orn.dewdrops).reduce(
+    (total, drop) => total + num(drop.count, 0, 0, 12),
+    0,
+  );
+  const veins = text(outer.vein_pattern);
+  let marking = text(pattern.kind);
+  if ((!marking || marking === "None") && veins && veins !== "None")
+    marking = "Veins";
   const style = text(stem.style) || "Straight";
   const wind: Record<string, number> = {
     Rigid: 0.15,
@@ -355,7 +414,7 @@ export function parsePlantTraits(
   const result: PlantTraits = {
     seed: seed >>> 0,
     dna: hash(seed ^ 0x9e3779b9),
-    genus,
+    genus: genus || identity.match(/\b(?:ginkgo|fritillaria)\b/i)?.[0] || "",
     habit,
     monocot,
     cattail: /typha|cattail/i.test(identity),
@@ -378,6 +437,7 @@ export function parsePlantTraits(
       droop: num(leaf.droop, 0.12),
       serration: text(leaf.serration) || "None",
       variegation: text(variegation.kind) || "None",
+      veins: text(leaf.vein_pattern),
     },
     inflorescence: {
       kind,
@@ -399,7 +459,7 @@ export function parsePlantTraits(
       center: Math.min(64, stamens.length || 5),
     },
     pattern: {
-      kind: patterns[text(pattern.kind)] ?? 1,
+      kind: patterns[marking] ?? 1,
       scale: num(pattern.scale, 0.5),
       density: num(pattern.density, 0.5),
     },
@@ -417,17 +477,22 @@ export function parsePlantTraits(
     ramps,
     palePetal: L > 0.86,
     darkPetal: L < 0.42,
-    twoTonePetal:
-      Math.hypot(tip.r - base.r, tip.g - base.g, tip.b - base.b) > 32,
+    twoTonePetal: twoTone || colors[3] !== base,
     windResponse: wind[text(spec.wind_response)] ?? defaultWind,
     ambience: {
       aura: text(obj(spec.aura).kind),
       particles: rows(orn.particles).map(p => text(p.kind)),
-      glow: Math.max(
-        num(obj(orn.glow).intensity, 0),
-        num(obj(orn.bioluminescence).intensity, 0),
+      glow: Math.min(
+        1,
+        Math.max(
+          num(obj(orn.glow).intensity, 0),
+          num(obj(orn.bioluminescence).intensity, 0),
+          habit === "ghost_pipe" ? 0.24 : 0,
+        ) +
+          0.35 * num(obj(orn.iridescence).intensity, 0),
       ),
       nectary: Math.max(
+        Math.min(1, Math.sqrt(drops / 12)),
         num(obj(obj(repro.nectary).glow).intensity, 0),
         num(obj(obj(repro.pistil).glow).intensity, 0),
       ),
