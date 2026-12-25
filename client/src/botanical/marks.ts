@@ -1,4 +1,5 @@
 import type { MergeEffectState } from "../canvas/MergeEffect.ts";
+import { getKernels } from "./kernels.ts";
 import { PALETTE, packRgba } from "./inks.ts";
 import {
   appendBloomBursts,
@@ -17,10 +18,21 @@ export type Plot = (
   color: number,
   groundOnly?: boolean,
 ) => void;
-export interface MarkPixel {
-  index: number;
-  color: number;
-  groundOnly: boolean;
+export interface PackedMarks {
+  readonly count: number;
+  // [pixel index with ground-only bit 31, packed RGBA] per mark.
+  readonly words: Uint32Array;
+}
+
+export function unpackMarks({ count, words }: PackedMarks) {
+  return Array.from({ length: count }, (_, i) => {
+    const key = words[i * 2]!;
+    return {
+      index: key & 0x7fffffff,
+      groundOnly: !!(key & 0x80000000),
+      color: words[i * 2 + 1]!,
+    };
+  });
 }
 export interface MarkOptions {
   light?: LightUniform;
@@ -30,48 +42,54 @@ export interface MarkOptions {
   shakeX?: number;
   shakeY?: number;
   tether?: { x1: number; y1: number; x2: number; y2: number };
+  gustBursts?: readonly BloomBurst[];
   bloomBursts?: readonly BloomBurst[];
   effects?: readonly MergeEffectState[];
 }
 // Reuse the working planes, but never expose them to callers retaining a frame.
-let colors = new Uint32Array(0),
-  flags = new Uint8Array(0),
+let slots = new Uint32Array(0),
   stamps = new Uint32Array(0),
-  touched = new Int32Array(0),
   frameStamp = 0;
 export function buildMarks(
   view: PressView,
   instances: readonly Instance[],
   options: MarkOptions = {},
-) {
+): PackedMarks {
+  const kernels = getKernels();
+  if (kernels.marks) return kernels.marks(view, instances, options);
   const { width, height } = view,
     { time = 0, shakeX = 0, shakeY = 0 } = options;
   const size = width * height,
     dx = Math.round(shakeX),
     dy = Math.round(shakeY);
   if (size > stamps.length) {
-    colors = new Uint32Array(size);
-    flags = new Uint8Array(size);
+    slots = new Uint32Array(size);
     stamps = new Uint32Array(size);
-    touched = new Int32Array(size);
   }
   if (frameStamp === 0xffffffff) {
     stamps.fill(0);
     frameStamp = 0;
   }
   frameStamp++;
-  let touchedCount = 0;
+  let count = 0;
+  let words = new Uint32Array(Math.min(size, 256) * 2);
   function put(x: number, y: number, color: number, groundOnly = false) {
     x = Math.round(x) + dx;
     y = Math.round(y) + dy;
     if (x < 0 || x >= width || y < 0 || y >= height) return;
     const index = x + y * width;
     if (stamps[index] !== frameStamp) {
+      if (count * 2 === words.length) {
+        const next = new Uint32Array(Math.min(size * 2, words.length * 2));
+        next.set(words);
+        words = next;
+      }
       stamps[index] = frameStamp;
-      touched[touchedCount++] = index;
-    } else if (groundOnly && flags[index] === 0) return;
-    colors[index] = color;
-    flags[index] = groundOnly ? 1 : 0;
+      slots[index] = count++ * 2;
+    } else if (groundOnly && !(words[slots[index]!]! & 0x80000000)) return;
+    const slot = slots[index]!;
+    words[slot] = index | (groundOnly ? 0x80000000 : 0);
+    words[slot + 1] = color;
   }
   for (const p of instances) {
     const { footX: x, footY: y, id, seed } = p;
@@ -109,7 +127,8 @@ export function buildMarks(
           ),
           behind,
         );
-  for (const p of plants) appendAuraMarks(lit, p, time);
+  const aura = kernels.aura ?? appendAuraMarks;
+  for (const p of plants) aura(lit, p, time);
   for (const p of plants) {
     appendParticleMarks(lit, p, time);
     appendGrowthMotes(lit, p, time);
@@ -137,13 +156,18 @@ export function buildMarks(
       put(p.x, p.y, color);
       if (p.scale > 0.75) put(p.x + 1, p.y, color);
     }
-  const marks: MarkPixel[] = [];
-  for (const index of touched.subarray(0, touchedCount)) {
-    marks.push({
-      index,
-      color: colors[index]!,
-      groundOnly: flags[index] === 1,
-    });
+  // Gusts take every fifth ray, but never displace another mark.
+  for (const burst of options.gustBursts ?? []) {
+    let ray = 0;
+    appendBloomBursts(
+      (px, py, ink) => {
+        if (ray++ % 5 !== 0) return;
+        const x = Math.round(burst.x + (px - burst.x) * 0.5);
+        const y = Math.round(burst.y + (py - burst.y) * 0.5);
+        if (stamps[x + dx + (y + dy) * width] !== frameStamp) lit(x, y, ink);
+      },
+      [burst],
+    );
   }
-  return marks;
+  return { count, words: words.subarray(0, count * 2) };
 }

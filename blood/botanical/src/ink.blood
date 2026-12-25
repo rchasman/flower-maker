@@ -1,0 +1,115 @@
+namespace botanical
+
+// Packed ABGR literals from inks.ts. The uniform is the eight i32s from packLightUniform.
+priv const GOLD: u32 = 0xff7ae4ff
+priv const CORAL: u32 = 0xff3653f0
+priv const MOON: u32 = 0xffe48779
+
+@overflow(wrap)
+priv fn beam_at(x: i32, y: i32, light: [i32]) -> i32 {
+    let phase = (2 * x + y + light[1]) & 255
+    let wave = 256 - 2 * (phase - 128).abs()
+    (wave * (256 - (128 * y) / light[7])) >> 8
+}
+
+@overflow(wrap)
+priv fn lantern_at(x: i32, y: i32, light: [i32]) -> i32 {
+    // TS divides before narrowing the weighted distance to a 32-bit word.
+    let dx = x.to_i64() - light[2].to_i64()
+    let dy = y.to_i64() - light[3].to_i64()
+    let r2 = light[4].to_i64()
+    let d2 = dx * dx + dy * dy
+    if d2 < r2 { (((r2 - d2) * 256) / r2).to_i32() } else { 0 }
+}
+
+@overflow(wrap)
+priv fn shimmer(y: i32, light: [i32]) -> i32 {
+    let v = 24 - (((y + light[1]) & 127) - 64).abs()
+    if v > 0 { v } else { 0 }
+}
+
+@overflow(wrap)
+pub fn mark_light(c: u32, x: i32, y: i32, light: [i32]) -> u32 {
+    match light[0] {
+        1 => mix_ink(c, GOLD, 28),
+        2 => mix_ink(c, GOLD, (beam_at(x, y, light) >> 2).to_u32()),
+        3 => {
+            let fall = lantern_at(x, y, light)
+            let dark = mix_ink(c, 0xff090909, (128 - (fall >> 1)).to_u32())
+            mix_ink(dark, GOLD, (fall >> 2).to_u32())
+        },
+        4 => mix_ink(c, MOON, (96 + (shimmer(y, light) >> 1)).to_u32()),
+        5 => mix_ink(mix_ink(c, 0xff090909, 96), CORAL, 72),
+        _ => c,
+    }
+}
+
+@overflow(wrap)
+pub fn light_tone_delta(mode: i32, x: i32, y: i32, organ: i32, ramp: i32, rim: bool, light: [i32]) -> i32 {
+    match mode {
+        1 if organ == 4 => if rim { -430 } else { -240 },
+        1 => if rim { -190 } else { 95 },
+        2 => -((260 * beam_at(x, y, light)) >> 8),
+        3 => 260 - ((420 * lantern_at(x, y, light)) >> 8),
+        4 => {
+            let delta = 140 - shimmer(y, light)
+            if rim { delta = delta - 210 }
+            if ramp == 4 || ramp == 5 { delta = delta - 240 }
+            delta
+        },
+        5 => if rim { -420 } else { 380 },
+        _ => 0,
+    }
+}
+
+@overflow(wrap)
+pub fn plant_light(c: u32, x: i32, y: i32, organ: i32, ramp: i32, rim: bool, grain: i32, light: [i32]) -> u32 {
+    match light[0] {
+        1 if organ == 4 && rim && grain < 96 => GOLD,
+        3 => {
+            let fall = lantern_at(x, y, light)
+            if organ == 2 && grain < (fall >> 3) { return GOLD }
+            mix_ink(c, GOLD, (fall >> 2).to_u32())
+        },
+        4 => {
+            let ink = if rim || ramp == 4 || ramp == 5 { 0xffffc6b9 } else { MOON }
+            mix_ink(c, ink, (88 + shimmer(y, light)).to_u32())
+        },
+        5 if rim => mix_ink(c, if grain < 48 { GOLD } else { CORAL }, 212),
+        _ => c,
+    }
+}
+
+// The caller samples grain from NOISE[(x & 63) + 64 * (y & 63)].
+@overflow(wrap)
+pub fn ground_light(c: u32, x: i32, y: i32, grain: i32, light: [i32]) -> u32 {
+    match light[0] {
+        2 => {
+            let beam = beam_at(x, y, light)
+            if grain >= beam { return c }
+            mix_ink(c, if grain < 48 { GOLD } else { 0xff2eabe9 }, (beam >> 2).to_u32())
+        },
+        3 => {
+            let fall = lantern_at(x, y, light)
+            mix_ink(c, GOLD, ((fall * (96 + (light[5] >> 3))) >> 8).to_u32())
+        },
+        4 => mix_ink(mix_ink(c, 0xff42361a, 144), MOON, (14 + shimmer(y, light)).to_u32()),
+        5 => {
+            let dx = x - ((light[6] * 3) >> 2)
+            let dy = y - (light[7] >> 2)
+            let size = if light[6] < light[7] { light[6] } else { light[7] }
+            let radius = if size < 40 { 5 } else { size >> 3 }
+            let band = (dx * dx + dy * dy - radius * radius).abs() / radius
+            let a = 70 + (light[5] >> 3) - band * 3
+            mix_ink(c, CORAL, if a > 0 { a.to_u32() } else { 0 })
+        },
+        _ => c,
+    }
+}
+
+@overflow(wrap)
+pub fn mix_ink(c: u32, ink: u32, a: u32) -> u32 {
+    let rb = ((c & 0xff00ff) * (256 - a) + (ink & 0xff00ff) * a) >> 8
+    let g = ((c & 0xff00) * (256 - a) + (ink & 0xff00) * a) >> 8
+    0xff000000 | (rb & 0xff00ff) | (g & 0xff00)
+}

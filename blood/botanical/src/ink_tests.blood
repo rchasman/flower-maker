@@ -1,0 +1,41 @@
+namespace botanical
+
+// Values from lighting.ts at (32, 13), where the noise tile has grain 106.
+test "light modes tint marks, plants and ground like the TS press" {
+    let marks = [0xff345678u32, 0xff3b6586, 0xff447697, 0xff447898, 0xff7e6a78, 0xff28407b]
+    let plants = [0xff345678u32, 0xff7ae4ff, 0xff345678, 0xff457899, 0xff8c8794, 0xff6dcbe7]
+    let ground = [0xff345678u32, 0xff345678, 0xff326992, 0xff4c88a7, 0xff544d4b, 0xff345678]
+    let tones = [0i32, -430, -241, -155, -334, -420]
+    for i in 0..6 {
+        let light = [i.to_i32(), 51, 34, 12, 576, -20, 120, 90]
+        assert mark_light(0xff345678, 32, 13, light) == marks[i]
+        assert plant_light(0xff345678, 32, 13, 4, 4, true, 32, light) == plants[i]
+        assert ground_light(0xff345678, 32, 13, 106, light) == ground[i]
+        assert light_tone_delta(i.to_i32(), 32, 13, 4, 4, true, light) == tones[i]
+    }
+}
+
+test "sway clamps reach and rounds ties toward positive infinity" {
+    assert sway_offset(-4.5, 100.0, 100.0) == -4
+    assert sway_offset(10.0, 100.0, 200.0) == 14
+    assert sway_offset(10.0, 100.0, -2.0) == 0
+    assert hash_u32(0xdeadbeef) == 3861431939
+    assert smoothstep(0.0, 1.0, 0.25) == 0.15625
+}
+
+test "hatch sine reduces negative and multi-turn angles" {
+    assert (dsin(-1.5707963267948966) + 1.0).abs() < 0.000000001
+    assert (dsin(13.0) - 0.4201670368266409).abs() < 0.000000001
+    assert (dsin(2.5) - 0.5984721441039564).abs() < 0.000000001
+}
+
+test "large lantern weights keep the full numerator before division" {
+    let light = [3i32, 5, 4000, 4000, 9000000, 0, 12000, 12000]
+    assert mark_light(0xff345678, 4000, 4000, light) == 0xff457999
+    assert ground_light(0xff345678, 4000, 4000, 0, light) == 0xff4e8baa
+}
+
+test "mix ink interpolates RGB and restores opaque alpha" {
+    assert mix_ink(0x12345678, 0xdeadbeef, 123) == 0xff6e87b1
+    assert mix_ink(0x12345678, 0xdeadbeef, 256) == 0xffadbeef
+}

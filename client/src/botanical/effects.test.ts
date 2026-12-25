@@ -13,7 +13,7 @@ import { dna01 } from "./raster.ts";
 import { getSilhouette } from "./silhouette.ts";
 import { segmentPointDistance, swayOffset, WindState } from "./wind.ts";
 import { packRgba, PALETTE } from "./inks.ts";
-import { buildMarks, type MarkPixel } from "./marks.ts";
+import { buildMarks, unpackMarks } from "./marks.ts";
 import { expandInstances, type Instance } from "./placement.ts";
 import { PlateCache } from "./plates.ts";
 import { parsePlantTraits } from "./traits.ts";
@@ -38,6 +38,10 @@ function flower(aura = "", particles: string[] = []): Instance {
       particleColors: particles.map(() => tint),
     },
   };
+}
+type MarkPixel = ReturnType<typeof unpackMarks>[number];
+function readMarks(...args: Parameters<typeof buildMarks>) {
+  return unpackMarks(buildMarks(...args));
 }
 function pixels(marks: MarkPixel[]) {
   return marks
@@ -135,11 +139,11 @@ for (const specimen of [plant, lily])
         ).some(s => s.active || s.afterglow)
       )
         time += 0.25;
-      const marks = buildMarks(view, [p], { time });
+      const marks = readMarks(view, [p], { time });
       checkFrame(marks);
       expect(marks.every(m => m.groundOnly)).toBeTrue();
       expect(peakCoverage(marks), aura).toBeLessThanOrEqual(0.7);
-      expect(buildMarks(view, [p], { time })).toEqual(marks);
+      expect(readMarks(view, [p], { time })).toEqual(marks);
       frames.add(pixels(marks));
       const plume = ["Shadow", "Flame", "Ethereal"].includes(aura);
       const limit = (19 + 25 * p.ambience!.auraRadius) * (plume ? 1.5 : 1);
@@ -168,7 +172,7 @@ for (const specimen of [plant, lily])
   });
 test("Solar grain stays locked to screen pixels under opposite bends", () => {
   for (const bend of [-7, 8]) {
-    const marks = buildMarks(view, [{ ...flower("Solar"), bend }]);
+    const marks = readMarks(view, [{ ...flower("Solar"), bend }]);
     checkFrame(marks);
     expect(
       marks.every(
@@ -186,7 +190,7 @@ test("plume refresh is staggered, deterministic and independent of screen-space 
     const phase = dna01(p.seed, 711);
     const start = (5 - phase) / 15;
     const render = (dt: number, bend = p.bend) =>
-      buildMarks(view, [{ ...p, bend }], { time: start + dt });
+      readMarks(view, [{ ...p, bend }], { time: start + dt });
     const initial = render(0.001);
     checkFrame(initial);
     expect(render(0.065)).toEqual(initial);
@@ -214,7 +218,7 @@ test("strike locations change at most three times per second and hold while froz
       let changes = 0;
       for (let tick = 0; tick < 20; tick++) {
         const time = second + tick / 20,
-          marks = buildMarks(view, [p], { time });
+          marks = readMarks(view, [p], { time });
         const strike = pixels(marks.filter(m => m.color === PALETTE[12]));
         expect(Boolean(strike)).toBe(
           dischargeSlots(p.seed, time, aura === "Storm").some(
@@ -224,7 +228,7 @@ test("strike locations change at most three times per second and hold while froz
         if (strike && strike !== previous) {
           changes++;
           events++;
-          expect(buildMarks(view, [p], { time })).toEqual(marks);
+          expect(readMarks(view, [p], { time })).toEqual(marks);
         }
         previous = strike;
       }
@@ -236,11 +240,11 @@ test("strike locations change at most three times per second and hold while froz
 test("a second contact shadow cannot punch through the first aura", () => {
   const a = flower("Solar"),
     b = { ...plant, id: "shade", ambience: undefined };
-  const aura = buildMarks(view, [a]),
-    shadow = new Set(buildMarks(view, [b]).map(m => m.index));
+  const aura = readMarks(view, [a]),
+    shadow = new Set(readMarks(view, [b]).map(m => m.index));
   const overlap = aura.filter(m => shadow.has(m.index));
   expect(overlap.length).toBeGreaterThan(5);
-  const both = new Map(buildMarks(view, [a, b]).map(m => [m.index, m.color]));
+  const both = new Map(readMarks(view, [a, b]).map(m => [m.index, m.color]));
   expect(overlap.every(m => both.get(m.index) === m.color)).toBeTrue();
 });
 test("archive preserves inks, moon and eclipse tint marks but not selection rings", () => {
@@ -248,9 +252,9 @@ test("archive preserves inks, moon and eclipse tint marks but not selection ring
     ring = { ...plant, footX: 42, ambience: undefined };
   const options = { selectedId: ring.id, time: 0.7 },
     plants = [p, ring];
-  const raw = buildMarks(view, plants, options);
+  const raw = readMarks(view, plants, options);
   expect(
-    buildMarks(view, plants, { ...options, light: ARCHIVAL_LIGHT }),
+    readMarks(view, plants, { ...options, light: ARCHIVAL_LIGHT }),
   ).toEqual(raw);
   const ui = raw.filter(
     m => m.index % view.width < 65 && m.color === PALETTE[8],
@@ -266,7 +270,7 @@ test("archive preserves inks, moon and eclipse tint marks but not selection ring
       pointerY: 0,
     });
     const lit = new Map(
-      buildMarks(view, plants, { ...options, light }).map(m => [
+      readMarks(view, plants, { ...options, light }).map(m => [
         m.index,
         m.color,
       ]),
@@ -297,7 +301,7 @@ test("all catalog and botanical particles animate, including dark intervals", ()
       firing = false;
     for (let i = 0; i < 100; i++) {
       const time = i / 20,
-        marks = buildMarks(view, [p], { time });
+        marks = readMarks(view, [p], { time });
       if (marks.length) {
         checkFrame(marks);
         frames.add(pixels(marks));
@@ -324,7 +328,7 @@ test("one-pixel particle slots share a 14-particle budget and both depth planes"
   const p = flower("", ["Pollen", "Spores", "Motes", "Stardust"]);
   let peak = 0;
   for (let i = 0; i < 30; i++) {
-    const frame = buildMarks(view, [p], { time: i / 10 });
+    const frame = readMarks(view, [p], { time: i / 10 });
     peak = Math.max(peak, frame.length);
     expect(frame.some(m => m.groundOnly)).toBeTrue();
     expect(frame.some(m => !m.groundOnly)).toBeTrue();
@@ -333,21 +337,21 @@ test("one-pixel particle slots share a 14-particle budget and both depth planes"
 });
 test("a growing shoot has green and gold motes only until completion", () => {
   const p = { ...flower(), onto: 0.52, ambience: undefined };
-  const marks = buildMarks(view, [p]);
+  const marks = readMarks(view, [p]);
   checkFrame(marks);
   expect(new Set(marks.map(m => m.color))).toEqual(
     new Set([PALETTE[8]!, PALETTE[13]!]),
   );
-  expect(pixels(buildMarks(view, [p], { time: 0.4 }))).not.toEqual(
+  expect(pixels(readMarks(view, [p], { time: 0.4 }))).not.toEqual(
     pixels(marks),
   );
   for (const onto of [0.99, 1, undefined])
-    expect(buildMarks(view, [{ ...p, onto }])).toEqual([]);
+    expect(readMarks(view, [{ ...p, onto }])).toEqual([]);
 });
 
 test("a crown burst expands in petal and gold inks and expires at 0.9 seconds", () => {
   const frame = (age: number) =>
-    buildMarks(view, [], {
+    readMarks(view, [], {
       bloomBursts: [{ x: 160, y: 160, color: tint, seed: 25, age }],
     });
   const early = frame(0.08),
@@ -382,12 +386,12 @@ test("clipped, shaken, overlapping effects keep unique indices and preserve fore
     shakeY: 1,
     bloomBursts: [{ x: 12, y: 12, age: 0.1, color: tint, seed: 9 }],
   };
-  const marks = buildMarks(tiny, plants, options);
+  const marks = readMarks(tiny, plants, options);
   checkFrame(marks, tiny);
   expect(marks.some(m => m.groundOnly)).toBeTrue();
-  for (const spark of buildMarks(tiny, [], options))
+  for (const spark of readMarks(tiny, [], options))
     expect(marks).toContainEqual(spark);
-  expect(buildMarks(tiny, [], options).length).toBeGreaterThan(0);
+  expect(readMarks(tiny, [], options).length).toBeGreaterThan(0);
 });
 
 test("benchmark warm buildMarks for 1, 8 and 24 aura plants", () => {
@@ -400,15 +404,16 @@ test("benchmark warm buildMarks for 1, 8 and 24 aura plants", () => {
     }));
     const bed = { width: 960, height: 1000 };
     const samples: number[] = [];
-    let marks: MarkPixel[] = [];
+    let packed: ReturnType<typeof buildMarks> | undefined;
     for (let frame = 0; frame < 48; frame++) {
       const start = performance.now();
-      marks = buildMarks(bed, plants, { time: frame / 60 });
+      packed = buildMarks(bed, plants, { time: frame / 60 });
       if (frame >= 16) samples.push(performance.now() - start);
     }
     const mean = samples.reduce((sum, ms) => sum + ms, 0) / samples.length;
     console.info(`buildMarks ${count}: ${mean.toFixed(2)} ms`);
     if (count === 24) expect(mean).toBeLessThanOrEqual(4);
+    const marks = unpackMarks(packed!);
     checkFrame(marks, bed);
     expect(marks.every(m => m.groundOnly && m.color !== tint)).toBeTrue();
   }

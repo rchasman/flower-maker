@@ -11,7 +11,7 @@ import { composeFrame } from "./canvasPress.ts";
 import { PALETTE, SOIL_INKS } from "./inks.ts";
 import { mixInk } from "./lighting.ts";
 import { windBend, swayOffset, WindState } from "./wind.ts";
-import { buildMarks } from "./marks.ts";
+import { buildMarks, unpackMarks } from "./marks.ts";
 import { grainAt } from "./noise.ts";
 
 test("blue noise balances every threshold and suppresses low frequencies", () => {
@@ -188,7 +188,11 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     })),
     cache,
   );
-  const marks = buildMarks(view, instances, { selectedId: "0", targetId: "1" });
+  const packed = buildMarks(view, instances, {
+    selectedId: "0",
+    targetId: "1",
+  });
+  const marks = unpackMarks(packed);
   const out = new Uint32Array(count),
     vis = new Uint32Array(count);
   const palette = new Set([
@@ -204,7 +208,7 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     view,
     new Uint32Array(count).fill(PALETTE[0]!),
     cache.plates,
-    { instances, marks, shakeX: 3, shakeY: -2 },
+    { instances, marks: packed, shakeX: 3, shakeY: -2 },
   );
   expect(vis.some(v => v === 2)).toBeTrue();
   expect(vis.some(v => v === 3)).toBeTrue();

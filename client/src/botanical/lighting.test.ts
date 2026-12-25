@@ -10,7 +10,7 @@ import {
   packLightUniform,
   type LightMode,
 } from "./lighting.ts";
-import { buildMarks } from "./marks.ts";
+import { buildMarks, unpackMarks } from "./marks.ts";
 import { expandInstances } from "./placement.ts";
 import { CAPACITY, PlateCache } from "./plates.ts";
 import { parsePlantTraits, traitsCacheKey } from "./traits.ts";
@@ -22,10 +22,15 @@ const instances = expandInstances(
   [{ id: "rose", x: 100, y: 176, traits: parsePlantTraits(undefined, 47) }],
   cache,
 );
-const marks = [
-  { index: 0, color: 0xff010203, groundOnly: true },
-  { index: 176 * view.width + 100, color: 0xff102030, groundOnly: false },
-];
+const marks = {
+  count: 2,
+  words: Uint32Array.of(
+    0x80000000,
+    0xff010203,
+    176 * view.width + 100,
+    0xff102030,
+  ),
+};
 function uniform(mode: LightMode, time = 0) {
   return packLightUniform({ mode, time, pointerX: 20, pointerY: 24, ...view });
 }
@@ -62,7 +67,8 @@ test("archival preserves the original frame and the other five lights change pla
       ),
     ).toBeTrue();
     expect(pixels.every(c => c >>> 24 === 255)).toBeTrue();
-    for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
+    for (const mark of unpackMarks(marks))
+      expect(pixels[mark.index]).toBe(mark.color);
     for (const other of frames)
       expect(
         pixels.some((c, i) => visibility[i]! > 1 && c !== other[i]),
@@ -134,7 +140,7 @@ function cast(
   mode: LightMode,
   pointerX = 0,
   flowers = [caster],
-  points: ReturnType<typeof buildMarks> = [],
+  points?: ReturnType<typeof buildMarks>,
 ) {
   const pixels = new Uint32Array(ground.length);
   const visibility = new Uint32Array(ground.length);
@@ -177,11 +183,12 @@ test("archival stipple darkens soil below and right, behind plants and selection
       i => i >= Math.trunc((view.height * 34) / 100) * view.width,
     ),
   ).toBeTrue();
-  const ring = buildMarks(view, [caster], { selectedId: caster.id }).filter(
+  const marks = buildMarks(view, [caster], { selectedId: caster.id });
+  const ring = unpackMarks(marks).filter(
     m => m.groundOnly && m.color === PALETTE[8] && shadows.includes(m.index),
   );
   expect(ring.length).toBeGreaterThan(0);
-  const marked = cast("archival", 0, [caster], ring);
+  const marked = cast("archival", 0, [caster], marks);
   for (const m of ring) expect(marked.pixels[m.index]).toBe(m.color);
   const other = { ...caster, footX: 122, footY: 166 };
   const alone = cast("archival", 0, [other]);
@@ -237,7 +244,8 @@ for (const bioPattern of [...BIO_PATTERNS, ""]) {
     expect(pixels).toEqual(draw(0, 1).pixels);
     expect(visibility).toEqual(original.visibility);
     expect(pixels.every(c => c >>> 24 === 255)).toBeTrue();
-    for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
+    for (const mark of unpackMarks(marks))
+      expect(pixels[mark.index]).toBe(mark.color);
     const later = draw(1, 0.3).pixels;
     expect(pixels.some((c, i) => c !== later[i] && petalAt(i))).toBeTrue();
     if (bioPattern) expect(draw(0, 0).pixels).toEqual(original.pixels);
@@ -310,7 +318,8 @@ test("directional and all-around auras light the plant, not the background or ma
           (original.visibility[i]! > 1 || c === original.pixels[i]),
       ),
     ).toBeTrue();
-    for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
+    for (const mark of unpackMarks(marks))
+      expect(pixels[mark.index]).toBe(mark.color);
     for (const other of frames)
       expect(pixels.some((c, i) => petalAt(i) && c !== other[i])).toBeTrue();
     frames.push(pixels);

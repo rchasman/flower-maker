@@ -1,16 +1,13 @@
 import { getGpu } from "../gpu/gpu.ts";
 import { ARCHIVAL_LIGHT } from "./lighting.ts";
-import { composeFrame, engravedPlate, plantEffects } from "./canvasPress.ts";
-import { instanceBounds } from "./placement.ts";
-import { swayOffset } from "./wind.ts";
+import { composeFrame, engravedPlate } from "./canvasPress.ts";
+import { packDrawList } from "./drawList.ts";
 import { NOISE } from "./noise.ts";
 import { CAPACITY } from "./plates.ts";
-import { TILE_W, TILE_H, ROOT_X, ROOT_Y } from "./bake.ts";
+import { TILE_W, TILE_H } from "./bake.ts";
 import type { Press, PressView } from "./press.ts";
 import pressSource from "./shaders/press.wgsl?raw";
 import blitSource from "./shaders/blit.wgsl?raw";
-
-const PLANT_WORDS = 15;
 
 async function compile(device: GPUDevice, format: GPUTextureFormat) {
   device.pushErrorScope("validation");
@@ -135,7 +132,6 @@ export async function tryCreateWebGpuPress(
     ground: GPUBuffer,
     visibility: GPUBuffer,
     resolved: GPUTexture;
-  let markData: Uint32Array<ArrayBuffer>;
   let view: PressView,
     scale = 1;
   let shadowGroup: GPUBindGroup,
@@ -196,7 +192,6 @@ export async function tryCreateWebGpuPress(
         canvas.width = width * scale;
         canvas.height = height * scale;
         marks = buffer("Marks", 8 * n);
-        markData = new Uint32Array(n * 2);
         visibility = buffer("Visibility", 4 * n);
         ground = buffer("Ground", 4 * n);
         device.queue.writeBuffer(
@@ -231,7 +226,7 @@ export async function tryCreateWebGpuPress(
     },
     draw(frame) {
       const { width, height } = view,
-        { instances, marks: points = [], shakeX = 0, shakeY = 0 } = frame;
+        { instances, marks: points } = frame;
       const uniform = frame.light ?? ARCHIVAL_LIGHT;
       device.queue.writeBuffer(
         light,
@@ -240,35 +235,8 @@ export async function tryCreateWebGpuPress(
         uniform.byteOffset,
         uniform.byteLength,
       );
-      // Geometry is sampled on the CPU once per column and row, not per pixel.
-      // This preserves the same half-pixel decisions for scale and wind on all GPUs.
-      const headers = PLANT_WORDS * instances.length;
-      const bounds = instances.map(instanceBounds);
-      let size = headers,
-        maxWidth = 1,
-        maxHeight = 1;
-      for (const { left, top, right, bottom } of bounds) {
-        size += Math.max(0, right - left) + 2 * Math.max(0, bottom - top);
-        maxWidth = Math.max(maxWidth, right - left);
-        maxHeight = Math.max(maxHeight, bottom - top);
-      }
-      if (size > words.length)
-        allocate(() => {
-          plants.destroy();
-          words = new Int32Array(size * 2);
-          plants = buffer("Plants", words.byteLength);
-          bind();
-        });
-      const overflow = instances.some(p => p.tile < 0);
-      let cursor = headers;
-      for (let i = 0; !overflow && i < instances.length; i++) {
-        const p = instances[i]!,
-          k = PLANT_WORDS * i;
-        const { left, top, right, bottom } = bounds[i]!;
-        const { tile, seed, growth, plate } = p;
-        words[k + 6] = 0;
-        if (growth <= 0 || p.alpha <= 0 || right <= left || bottom <= top)
-          continue;
+      const list = packDrawList(frame, words, p => {
+        const { plate, seed, tile } = p;
         const engraving = engravedPlate(plate, seed, p.ambience?.bioPattern);
         if (uploadedEngravings[tile] !== engraving) {
           device.queue.writeBuffer(
@@ -283,48 +251,16 @@ export async function tryCreateWebGpuPress(
           );
           uploadedEngravings[tile] = engraving;
         }
-        words[k] = p.footX + Math.round(shakeX);
-        words[k + 1] = p.footY + Math.round(shakeY);
-        words[k + 2] = tile;
-        words[k + 3] = seed;
-        words[k + 4] = left;
-        words[k + 5] = top;
-        words[k + 6] = right - left;
-        words[k + 7] = bottom - top;
-        words[k + 8] = cursor;
-        // Alpha can reach 256. Keep it in the low half of the threshold word.
-        const alpha = Math.ceil(p.alpha * 256 - 0.5);
-        const {
-          pattern,
-          pulse,
-          color,
-          strength,
-          phase,
-          glow,
-          bioCore,
-          auraInk,
-          auraParams,
-        } = plantEffects(p, frame.light, frame.time);
-        words[k + 9] = alpha | (glow << 16);
-        words[k + 10] =
-          pulse | (pattern << 8) | (phase << 16) | (strength << 24);
-        words[k + 11] = color;
-        words[k + 12] = bioCore;
-        words[k + 13] = auraInk;
-        words[k + 14] = auraParams;
-        for (let u = left; u < right; u++)
-          words[cursor++] = ROOT_X + Math.floor(u / growth + 0.5);
-        for (let v = top; v < bottom; v++) {
-          words[cursor++] = ROOT_Y + Math.floor(v / growth + 0.5);
-          words[cursor++] = swayOffset(p.bend, plate.reach * growth, -v);
-        }
-      }
-      const markCount = Math.min(points.length, markData.length / 2);
-      for (let i = 0; i < markCount; i++) {
-        const m = points[i]!;
-        markData[i * 2] = m.index | (m.groundOnly ? 0x80000000 : 0);
-        markData[i * 2 + 1] = m.color;
-      }
+      });
+      const { cursor, maxWidth, maxHeight, overflow } = list;
+      if (list.words !== words)
+        allocate(() => {
+          plants.destroy();
+          words = list.words;
+          plants = buffer("Plants", words.byteLength);
+          bind();
+        });
+      const markCount = Math.min(points?.count ?? 0, width * height);
       device.queue.writeBuffer(
         params,
         0,
@@ -332,8 +268,14 @@ export async function tryCreateWebGpuPress(
       );
       if (instances.length && !overflow)
         device.queue.writeBuffer(plants, 0, words, 0, cursor);
-      if (markCount)
-        device.queue.writeBuffer(marks, 0, markData, 0, markCount * 2);
+      if (points && markCount)
+        device.queue.writeBuffer(
+          marks,
+          0,
+          points.words.buffer,
+          points.words.byteOffset,
+          markCount * 8,
+        );
       const encoder = device.createCommandEncoder();
       encoder.clearBuffer(visibility);
       function run(
