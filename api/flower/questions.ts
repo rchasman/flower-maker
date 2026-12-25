@@ -345,12 +345,12 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   dewdrops: {
     instructions:
-      "How much dew suits `request`? Consider beads for misty dawn, frost or fresh rain and many drops for soaked foliage.",
+      "How wet are the petals in `request`? Pick few for glistening beads at dawn, in mist or on thawing frost, many for rain-soaked blooms, none for dry petals.",
     descriptions: DEWDROP_CLASS_DESCRIPTIONS,
   },
   aura_kind: {
     instructions:
-      "Which aura fits the glow, halo or magic implied by `request`? Pick none for an ordinary flower.",
+      "What halo belongs around `request`? Turn elemental or invented imagery into a visible aura: Flame for phoenix fire, Electric for lightning, Aurora for northern lights, Moonlight for lunar blooms. Use none for ordinary blooms.",
   },
   aura_color: {
     instructions:
@@ -358,7 +358,7 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   particle_kind: {
     instructions:
-      "What drifting particles suit `request`? Consider luminous motes or sparks for enchanted flowers. Pick none for an ordinary flower.",
+      "What moves around the bloom in `request`? Favor named visitors like Butterflies or Firefly, then echo the scene: Embers rising from fire, Snowflakes in frost, Stardust in space, Spores above moss, or Pollen in a meadow. Use none for still air.",
   },
   particle_color: {
     instructions:
@@ -407,14 +407,14 @@ const BOOLEAN_TEXT: Record<
   },
   iridescence: {
     instructions:
-      "Do the petals of the flower described in `request` shimmer with shifting rainbow color?",
-    true: "iridescent, opal, oil slick, holographic or shifting color is mentioned",
+      "Should the petals in `request` flash different colors as the light moves?",
+    true: "opal, crystal, prism, rainbow, holographic or oil-slick imagery suggests a shifting sheen",
     false: "the petal colors are steady",
   },
   bioluminescence: {
     instructions:
-      "Does the flower described in `request` produce its own light from within its tissues?",
-    true: "bioluminescence, glowing veins or magical light from within is described or implied",
+      "Does `request` suggest living light tracing veins, outlining petals or pulsing in the bloom?",
+    true: "glowing, neon, ghostly, bioluminescent or enchanted tissues shine from within",
     false: "the flower is lit only from outside",
   },
 };
