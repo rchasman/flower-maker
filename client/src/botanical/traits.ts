@@ -109,6 +109,7 @@ export interface PlantTraits {
     particleColors: number[];
     bioPattern: string;
     bioColor: number;
+    bioIntensity: number;
     iridescence: number;
     glow: number;
     nectary: number;
@@ -505,15 +506,14 @@ export function parsePlantTraits(
         const c = color(obj(orn.bioluminescence).color);
         return c ? packRgba(c.r, c.g, c.b) : PALETTE[13]!;
       })(),
+      bioIntensity: num(obj(orn.bioluminescence).intensity, 0),
       iridescence: num(obj(orn.iridescence).intensity, 0),
       glow: Math.min(
         1,
         Math.max(
           num(obj(orn.glow).intensity, 0),
-          num(obj(orn.bioluminescence).intensity, 0),
           habit === "ghost_pipe" ? 0.24 : 0,
-        ) +
-          0.35 * num(obj(orn.iridescence).intensity, 0),
+        ),
       ),
       nectary: Math.max(
         Math.min(1, Math.sqrt(drops / 12)),
@@ -586,6 +586,7 @@ export function traitsCacheKey(
       darkPetal,
       twoTonePetal,
       ambience.glow,
+      ambience.bioPattern,
       ambience.nectary,
       depthScale,
       fanLean,

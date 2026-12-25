@@ -286,15 +286,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       if (--remaining === 0) break;
     }
     function breathing(seed: number, ambience: Instance["ambience"]) {
-      if (
-        reduced.matches ||
-        !ambience ||
-        (!ambience.bioPattern && !ambience.glow)
-      )
-        return 0;
-      const intensity = ambience.bioPattern
-        ? ambience.glow || 1
-        : ambience.glow;
+      if (!ambience?.bioPattern) return 0;
+      const intensity = ambience.bioIntensity;
+      if (reduced.matches) return intensity;
       return (
         intensity * (0.65 + 0.35 * Math.sin(time * 2.4 + (seed & 255) * 0.025))
       );
@@ -370,7 +364,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         instance.growth > 0
       ) {
         const { plate, seed, growth, bend, footX, footY } = instance;
-        const { crownX, crownY } = engravedPlate(plate, seed);
+        const { crownX, crownY } = engravedPlate(
+          plate,
+          seed,
+          instance.ambience.bioPattern,
+        );
         const up = (ROOT_Y - crownY) * growth;
         bloomBursts.push({
           x:
@@ -396,8 +394,19 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       : 2 * Math.max(0, 1 - (now - shakeStart) / SHAKE_DURATION);
     const shakeX = Math.round(shake * Math.sin(now * 0.16)),
       shakeY = Math.round(shake * Math.cos(now * 0.13));
+    lightMode = props().lightMode ?? "archival";
+    const { width, height } = view;
+    const light = packLightUniform({
+      mode: lightMode,
+      time,
+      width,
+      height,
+      pointerX: Math.round(pointer ? pointer.x * ratioX : width / 2),
+      pointerY: Math.round(pointer ? pointer.y * ratioY : height / 2),
+    });
     const marks = buildMarks(view, instances, {
       time,
+      light,
       shakeX,
       shakeY,
       effects,
@@ -414,17 +423,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             }
           : undefined,
     });
-    lightMode = props().lightMode ?? "archival";
-    const { width, height } = view;
-    const light = packLightUniform({
-      mode: lightMode,
-      time,
-      width,
-      height,
-      pointerX: Math.round(pointer ? pointer.x * ratioX : width / 2),
-      pointerY: Math.round(pointer ? pointer.y * ratioY : height / 2),
-    });
-    frame = { instances, marks, shakeX, shakeY, light };
+    frame = { instances, marks, shakeX, shakeY, light, time };
     press.draw(frame);
   }
 

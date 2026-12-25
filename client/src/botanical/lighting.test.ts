@@ -33,6 +33,7 @@ function render(mode?: LightMode, time = 0, flowers = instances) {
   const visibility = new Uint32Array(ground.length);
   composeFrame(pixels, visibility, view, ground, cache.plates, {
     instances: flowers,
+    time,
     marks,
     light: mode && uniform(mode, time),
   });
@@ -152,3 +153,70 @@ for (const bioPattern of [...BIO_PATTERNS, ""]) {
       ).toBeTrue();
   });
 }
+
+test("cyan emission and glow never add gold to crimson and blue pigments", () => {
+  const ramps = Uint32Array.from({ length: 32 }, (_, i) =>
+    i < 8 ? 0xffcc4422 : 0xff2814be,
+  );
+  const plate = { ...flower.plate, ramps };
+  const ambience = {
+    ...flower.ambience!,
+    bioPattern: "Whole",
+    bioColor: 0xffffff00,
+  };
+  const { pixels, visibility } = render("archival", 0, [
+    { ...flower, tile: -1, plate, ambience, pulse: 1, glow: 1 },
+  ]);
+  expect(visibility.some(Boolean)).toBeTrue();
+  expect(pixels.some((c, i) => visibility[i] && c === PALETTE[13])).toBeFalse();
+});
+
+test("switching only the pattern on a shared tile resolves distinct engravings and restores the first", () => {
+  const draw = (bioPattern: string) =>
+    render("archival", 1, [
+      {
+        ...flower,
+        pulse: 1,
+        ambience: { ...flower.ambience!, bioPattern, bioColor: 0xffffff00 },
+      },
+    ]).pixels;
+  const frames: ReturnType<typeof draw>[] = [];
+  for (const pattern of BIO_PATTERNS) {
+    const pixels = draw(pattern);
+    for (const other of frames)
+      expect(pixels.some((c, i) => c !== other[i])).toBeTrue();
+    frames.push(pixels);
+  }
+  expect(draw(BIO_PATTERNS[0])).toEqual(frames[0]!);
+});
+
+test("directional and all-around auras light the plant, not the background or marks", () => {
+  const original = render("archival");
+  const frames = [original.pixels];
+  for (const aura of [
+    "Flame",
+    "Frost",
+    "Electric",
+    "Void",
+    "Moonlight",
+    "Prismatic",
+  ]) {
+    const draw = () =>
+      render("archival", 17, [
+        { ...flower, ambience: { ...flower.ambience!, aura } },
+      ]).pixels;
+    const pixels = draw();
+    expect(pixels).toEqual(draw());
+    expect(
+      pixels.every(
+        (c, i) =>
+          c >>> 24 === 255 &&
+          (original.visibility[i] || c === original.pixels[i]),
+      ),
+    ).toBeTrue();
+    for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
+    for (const other of frames)
+      expect(pixels.some((c, i) => petalAt(i) && c !== other[i])).toBeTrue();
+    frames.push(pixels);
+  }
+});

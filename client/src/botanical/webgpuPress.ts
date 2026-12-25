@@ -10,7 +10,7 @@ import type { Press, PressView } from "./press.ts";
 import pressSource from "./shaders/press.wgsl?raw";
 import blitSource from "./shaders/blit.wgsl?raw";
 
-const PLANT_WORDS = 12;
+const PLANT_WORDS = 15;
 
 async function compile(device: GPUDevice, format: GPUTextureFormat) {
   device.pushErrorScope("validation");
@@ -104,8 +104,8 @@ export async function tryCreateWebGpuPress(
       size,
       usage: usage | GPUBufferUsage.COPY_DST,
     });
-  const { params, light, plates, ramps, noise, initialPlants } = allocate(
-    () => {
+  const { params, light, plates, fields, ramps, noise, initialPlants } =
+    allocate(() => {
       context.configure({ device, format, alphaMode: "opaque" });
       const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
       const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
@@ -116,16 +116,17 @@ export async function tryCreateWebGpuPress(
         params,
         light: buffer("Light", 32, GPUBufferUsage.UNIFORM),
         plates,
+        fields: buffer("Engraved fields", CAPACITY * TILE_W * TILE_H * 4),
         ramps,
         noise,
         initialPlants: buffer("Plants", 1024 * CAPACITY),
       };
-    },
-  );
+    });
   let plants = initialPlants,
     words = new Int32Array(plants.size / 4);
   let soil: Uint32Array;
-  const seeds: (number | undefined)[] = [];
+  const uploadedEngravings: (ReturnType<typeof engravedPlate> | undefined)[] =
+    [];
   let marks: GPUBuffer,
     ground: GPUBuffer,
     visibility: GPUBuffer,
@@ -149,7 +150,7 @@ export async function tryCreateWebGpuPress(
       noise,
       marks,
     ].map(buffer => ({ buffer }));
-    bindings.push(image, { buffer: light });
+    bindings.push(image, { buffer: light }, { buffer: fields });
     const group = (pipeline: GPUComputePipeline, indices: number[]) =>
       device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
@@ -159,7 +160,7 @@ export async function tryCreateWebGpuPress(
         })),
       });
     splatGroup = group(splat, [0, 1, 3, 4, 6]);
-    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9]);
+    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
     stampGroup = group(stamp, [0, 4, 7, 8]);
     blitGroup = device.createBindGroup({
       layout: blit.getBindGroupLayout(0),
@@ -212,7 +213,7 @@ export async function tryCreateWebGpuPress(
     },
     upload(tile, plate) {
       // Engraving also needs the instance seed, supplied at draw time.
-      seeds[tile] = undefined;
+      uploadedEngravings[tile] = undefined;
       const inks = plate.ramps;
       device.queue.writeBuffer(
         ramps,
@@ -262,19 +263,23 @@ export async function tryCreateWebGpuPress(
         words[k + 6] = 0;
         if (growth <= 0 || p.alpha <= 0 || right <= left || bottom <= top)
           continue;
-        const engraving = engravedPlate(plate, seed);
-        if (seeds[tile] !== seed) {
+        const engraving = engravedPlate(plate, seed, p.ambience?.bioPattern);
+        if (uploadedEngravings[tile] !== engraving) {
           device.queue.writeBuffer(
             plates,
             tile * TILE_W * TILE_H * 4,
             engraving.words,
           );
-          seeds[tile] = seed;
+          device.queue.writeBuffer(
+            fields,
+            tile * TILE_W * TILE_H * 4,
+            engraving.fields,
+          );
+          uploadedEngravings[tile] = engraving;
         }
         words[k] = p.footX + Math.round(shakeX);
         words[k + 1] = p.footY + Math.round(shakeY);
-        words[k + 2] =
-          tile | (engraving.crownX << 8) | (engraving.crownY << 16);
+        words[k + 2] = tile;
         words[k + 3] = seed;
         words[k + 4] = left;
         words[k + 5] = top;
@@ -283,15 +288,24 @@ export async function tryCreateWebGpuPress(
         words[k + 8] = cursor;
         // Alpha can reach 256. Keep it in the low half of the threshold word.
         const alpha = Math.ceil(p.alpha * 256 - 0.5);
-        const glow = Math.ceil(p.glow * 0.38 * 256 - 0.5);
-        const { pattern, pulse, color, strength, phase } = plantEffects(
-          p,
-          frame.light,
-        );
+        const {
+          pattern,
+          pulse,
+          color,
+          strength,
+          phase,
+          glow,
+          bioCore,
+          auraInk,
+          auraParams,
+        } = plantEffects(p, frame.light, frame.time);
         words[k + 9] = alpha | (glow << 16);
         words[k + 10] =
           pulse | (pattern << 8) | (phase << 16) | (strength << 24);
         words[k + 11] = color;
+        words[k + 12] = bioCore;
+        words[k + 13] = auraInk;
+        words[k + 14] = auraParams;
         for (let u = left; u < right; u++)
           words[cursor++] = ROOT_X + Math.floor(u / growth + 0.5);
         for (let v = top; v < bottom; v++) {
@@ -376,7 +390,7 @@ export async function tryCreateWebGpuPress(
     destroy() {
       alive = false;
       releaseView();
-      for (const b of [params, light, plates, ramps, noise, plants])
+      for (const b of [params, light, plates, fields, ramps, noise, plants])
         b.destroy();
       context.unconfigure();
       canvas.remove();
