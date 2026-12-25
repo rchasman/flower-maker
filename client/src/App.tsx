@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { SessionProvider } from "./session/SessionProvider.tsx";
 import { Landing } from "./landing/Landing.tsx";
 import { FlowerGrid } from "./homepage/FlowerGrid.tsx";
-import { DesignerView } from "./designer/DesignerView.tsx";
 import { ChatPanel } from "./social/ChatPanel.tsx";
+
+const DesignerView = lazy(() =>
+  import("./designer/DesignerView.tsx").then(m => ({
+    default: m.DesignerView,
+  })),
+);
 
 type View = "grid" | "designer";
 
@@ -51,11 +56,13 @@ export function App() {
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.16 }}
               >
-                <DesignerView
-                  onBackToGrid={() => setView("grid")}
-                  chatDraft={chatDraft}
-                  onChatDraftChange={setChatDraft}
-                />
+                <Suspense fallback={<div className="app-view" />}>
+                  <DesignerView
+                    onBackToGrid={() => setView("grid")}
+                    chatDraft={chatDraft}
+                    onChatDraftChange={setChatDraft}
+                  />
+                </Suspense>
               </motion.div>
             )}
           </AnimatePresence>

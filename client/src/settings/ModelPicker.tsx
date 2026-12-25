@@ -53,11 +53,6 @@ const MODELS: ModelConfig[] = [
     fullName: "mistral/mistral-large-3",
     provider: "mistral",
   },
-  {
-    id: "minimax-m2.7",
-    fullName: "minimax/minimax-m2.7-highspeed",
-    provider: "minimax",
-  },
   { id: "kimi-k2.5", fullName: "moonshotai/kimi-k2.5", provider: "moonshot" },
   { id: "glm-5-turbo", fullName: "zai/glm-5-turbo", provider: "zhipu" },
   {

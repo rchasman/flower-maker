@@ -188,8 +188,8 @@ test("crowns start with a narrow colored tip and expand without a jump", () => {
     expect(widths[0]!, form).toBeLessThan(full * 0.23);
     for (let i = 1; i < widths.length; i++) {
       const delta = widths[i]! - widths[i - 1]!;
-      expect(delta, `${form}: ${widths}`).toBeGreaterThanOrEqual(0);
-      expect(delta, `${form}: ${widths}`).toBeLessThan(full * 0.5);
+      expect(delta, `${form}: ${widths.join(",")}`).toBeGreaterThanOrEqual(0);
+      expect(delta, `${form}: ${widths.join(",")}`).toBeLessThan(full * 0.5);
     }
     expect(widths[4]!, form).toBeGreaterThan(full * 0.94);
   }

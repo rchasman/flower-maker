@@ -65,13 +65,6 @@ export const MODELS = [
     provider: "mistral",
   },
 
-  // MiniMax
-  {
-    id: "minimax-m2.7",
-    fullName: "minimax/minimax-m2.7-highspeed",
-    provider: "minimax",
-  },
-
   // Moonshot
   { id: "kimi-k2.5", fullName: "moonshotai/kimi-k2.5", provider: "moonshot" },
 

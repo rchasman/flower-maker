@@ -13,6 +13,7 @@ const GenerateBody = z.object({
   prompt: z.string(),
   template_name: z.string().optional(),
   model: z.string().default(DEFAULT_MODEL),
+  salt: z.string().optional(),
 });
 
 export type SourceFor = (modelId: string) => AnswerSource;
@@ -69,6 +70,7 @@ export function handleGenerateWith(
         source: sourceFor(body.model),
         prompt: body.prompt,
         templateName: body.template_name,
+        salt: body.salt,
         templates: TEMPLATES,
         signal: AbortSignal.any([request.signal, abort.signal]),
       })[Symbol.asyncIterator]();

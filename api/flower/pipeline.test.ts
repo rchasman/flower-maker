@@ -224,4 +224,23 @@ describe("generateFlower with a streaming source", () => {
     );
     expect(seen.mock.calls).toEqual([[controller.signal], [controller.signal]]);
   });
+
+  test("distinct salts vary the assembled spec for repeated identical prompts", async () => {
+    const run = (salt: string) =>
+      Array.fromAsync(
+        generateFlower({
+          source: stagedSource([{ family: "Rosaceae" }], [{ pose: "cupped" }]),
+          prompt: "Rose",
+          templateName: "Rose",
+          salt,
+          templates: TEMPLATES,
+          signal,
+        }),
+      );
+    const a = (await run("copy-1")).at(-1);
+    const b = (await run("copy-2")).at(-1);
+    expect(a?.spec).toBeDefined();
+    expect(b?.spec).toBeDefined();
+    expect(a?.spec).not.toBe(b?.spec);
+  });
 });

@@ -139,10 +139,14 @@ async function withGrowth(run: (hook: GrowthProbe) => Promise<void>) {
   }
   async function render(changes: Partial<Options>) {
     options = { ...options, ...changes };
-    await act(() => root.render(createElement(Probe)));
+    await act(async () => {
+      root.render(createElement(Probe));
+    });
   }
   const unmount = async () => {
-    await act(() => root.unmount());
+    await act(async () => {
+      root.unmount();
+    });
   };
   try {
     await run({ render, current: () => result, unmount });
@@ -225,7 +229,9 @@ async function withStream(
   try {
     await withGrowth(async hook => {
       await hook.render({ conn: first });
-      await act(() => hook.current().grow({ prompt: rose.prompt }));
+      await act(async () => {
+        hook.current().grow({ prompt: rose.prompt });
+      });
       if (claimImmediately) await hook.render({ ownSessions: [rose] });
       if (!signal) throw new Error("Generation did not start");
       await run({ ...hook, first, signal, send });

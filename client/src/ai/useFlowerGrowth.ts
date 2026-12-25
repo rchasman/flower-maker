@@ -291,6 +291,7 @@ export function useFlowerGrowth(options: GrowthOptions) {
             "Could not finish growing this flower. Try again or choose another model.";
           const result = await generateFlower({
             ...input,
+            salt: id,
             model,
             signal,
             onSnapshot: snapshot => {

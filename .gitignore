@@ -2,6 +2,7 @@ node_modules/
 target/
 dist/
 .logs/
+.claude/worktrees/
 
 .env
 .env.local
