@@ -1,0 +1,64 @@
+namespace botanical
+
+@export("bk_abi")
+pub fn bk_abi() -> u32 { 2u32 }
+
+@export("bk_mix_ink")
+pub fn bk_mix_ink(c: u32, ink: u32, a: u32) -> u32 {
+    mix_ink(c, ink, a)
+}
+
+@export("bk_silhouette")
+pub fn bk_silhouette(texels: [u32], bounds: [i32], mut dist: [u16], mut scratch: [u32], mut edges: [u32], mut crown: [i32]) -> u32 {
+    compute_silhouette(texels, bounds, mut dist, mut scratch, mut edges, mut crown)
+}
+
+@export("bk_engrave")
+pub fn bk_engrave(texels: [u32], noise: [u8], perp_x: [f32], perp_y: [f32], face: [u8], cfg: [i32], mut words: [u32], mut fields: [u32], mut scratch: [u32], mut crown: [i32]) -> u32 {
+    compute_engrave(texels, noise, perp_x, perp_y, face, cfg, mut words, mut fields, mut scratch, mut crown)
+}
+
+@export("bk_aura_heat")
+pub fn bk_aura_heat(dist: [u16], noise: [u8], cfg: [f64], mut grid: [f32]) -> u32 {
+    aura_heat_grid(dist, noise, cfg, mut grid)
+}
+
+@export("bk_aura_stipple")
+pub fn bk_aura_stipple(cfg: [f64], rows: [i32], inks: [u32], noise: [u8], dist: [u16], grid: [f32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    aura_stipple(cfg, rows, inks, noise, dist, grid, mut slots, mut marks, count)
+}
+
+@export("bk_marks_contact")
+pub fn bk_marks_contact(cfg: [i32], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_contact(cfg, noise, palette, mut slots, mut marks, count)
+}
+
+@export("bk_marks_plot")
+pub fn bk_marks_plot(stage: [i32], width: u32, height: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_plot(stage, width, height, mut slots, mut marks, count)
+}
+
+@export("bk_marks_finish")
+pub fn bk_marks_finish(light: [i32], palette: [u32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_finish(light, palette, width, mut slots, mut marks, count)
+}
+
+@export("bk_shadow")
+pub fn bk_shadow(draw: [i32], instance: u32, words: [u32], noise: [u8], light: [i32],
+                      width: u32, height: u32, mut visibility: [u32]) -> u32 {
+    compose_shadow(draw, instance, words, noise, light, width, height, mut visibility)
+}
+
+@export("bk_splat")
+pub fn bk_splat(draw: [i32], instance: u32, words: [u32], fields: [u32], ramps: [u32],
+                     noise: [u8], light: [i32], palette: [u32], width: u32, height: u32,
+                     mut pixels: [u32], mut visibility: [u32]) -> u32 {
+    compose_splat(draw, instance, words, fields, ramps, noise, light, palette, width, height, mut pixels, mut visibility)
+}
+
+@export("bk_ground_stamp")
+pub fn bk_ground_stamp(ground: [u32], noise: [u8], light: [i32], palette: [u32],
+                            marks: [u32], mark_count: u32, width: u32, height: u32,
+                            visibility: [u32], mut pixels: [u32]) -> u32 {
+    compose_ground_stamp(ground, noise, light, palette, marks, mark_count, width, height, visibility, mut pixels)
+}

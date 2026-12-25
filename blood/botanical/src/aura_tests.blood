@@ -1,0 +1,131 @@
+namespace botanical
+
+// Fingerprints from fields.ts stipple, in AURA_KINDS order, cover positions AND inks.
+@overflow(wrap)
+priv fn check_stipple(slots: [u32], marks: [u32], count: u32, expected: u32) {
+    assert count > 0
+    let hash = 0u32
+    for i in 0..count.to_u64() {
+        let word = marks[2 * i]
+        assert (word & 0xc0000000) == 0xc0000000
+        let index = word & 0x3fffffff
+        assert index % 97 > 0 && index % 97 < 96
+        assert index / 97 > 0 && index / 97 < 96
+        assert slots[index.to_u64()] == i.to_u32() + 1
+        hash = (hash * 31 + index) * 31 + marks[2 * i + 1]
+    }
+    assert hash == expected
+    // Slide an 8-column sum over each band of 8 rows. 45 dots would exceed 70%.
+    for y in 0..90 {
+        let window = 0i32
+        for x in 0..97 {
+            for j in 0..8 {
+                let k = (y + j) * 97 + x
+                if slots[k] != 0 { window = window + 1 }
+                if x >= 8 && slots[k - 8] != 0 { window = window - 1 }
+            }
+            assert window <= 44
+        }
+    }
+}
+
+// One 15 x 25 rectangle, with a 5/7 chamfer field and a deterministic 64 x 64 tile.
+priv fn aura_fixture(mut dist: [u16], mut noise: [u8]) {
+    for i in 0..82688 {
+        let a = std.num.max(0, ((i % 272).to_i32() - 136).abs() - 7)
+        let b = std.num.max(0, ((i / 272).to_i32() - 232).abs() - 12)
+        dist[i] = (5 * std.num.max(a, b) + 2 * std.num.min(a, b)).to_u16()
+    }
+    for i in 0..4096 { noise[i] = ((i % 64 * 73 + i / 64 * 97) & 255).to_u8() }
+}
+
+test "clipped Solar samples sway and grain before applying shake" {
+    let dist = [0u16; 82688]
+    let noise = [0u8; 4096]
+    aura_fixture(mut dist, mut noise)
+    let cfg = [12.0f64, 8.0, 6.0, -5.0, 10.0, -3.0, 4.0, -4.25, 4.5, 0.7, 2.0, 1.0,
+        24.0, 1.25, 1.0, 164.0, 164.0, 188.0, 80.0, 176.0, 7.5, 0.0, 0.0, 0.0]
+    let rows = [1i32, 1, 1, 1, 0, 0, 0, 0]
+    let inks = [10u32, 20, 30, 40]
+    let slots = [0u32; 48]
+    let marks = [0u32; 96]
+    let count = aura_stipple(cfg, rows, inks, noise, dist, [0.0f32], mut slots, mut marks, 0)
+    let pixels = [5u32, 6, 12, 13, 19, 22, 29, 36, 39, 43, 46]
+    let colors = [10u32, 20, 10, 20, 10, 20, 20, 20, 20, 20, 20]
+    assert count == 11
+    for i in 0..11 {
+        assert marks[2 * i] == (0xc0000000u32 | pixels[i])
+        assert marks[2 * i + 1] == colors[i]
+    }
+}
+
+test "all 16 aura fields match TS dots, stay porous and fade before the box edges" {
+    let expected = [853803453u32, 2007868751, 1565215029, 3322285849, 169528794, 3393068869,
+        1128237166, 2336523407, 915403831, 4033878249, 874674079, 2564176588, 132926149,
+        965654640, 777164302, 1491202757]
+    let dist = [0u16; 82688]
+    let noise = [0u8; 4096]
+    aura_fixture(mut dist, mut noise)
+    let rows = [0i32; 97]
+    for y in 0..97 { rows[y] = sway_offset(4.0, 24.0, clamp_f64(60.0 - y.to_f64(), 0.0, 24.0)) }
+    let inks = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    let cfg = [0.0f64, 97.0, 97.0, 0.0, 96.0, 0.0, 96.0, 48.0, 60.0, 1.0, 0.0, 0.0,
+        24.0, 1.25, 1.0, 164.0, 164.0, 188.0, 80.0, 176.0, 7.5, 37.0, 128.0, 45.0]
+    let heat = [37.0f64, 128.0, 45.0, 50.0, 36.0, 8.16, 1.0, 1.0, 1.0, 188.0, 212.0, 1.2291701635258512]
+    let grid = [0.0f32; 9000]
+    let marks = [0u32; 18818]
+    let slots = [0u32; 9409]
+    for kind in 0i32..16 {
+        cfg[0] = kind.to_f64()
+        if kind == ETHEREAL || kind == SHADOW || kind == FLAME {
+            heat[8] = if kind == SHADOW { -1.0 } else { 1.0 }
+            assert aura_heat_grid(dist, noise, heat, mut grid) == 2250
+        }
+        let count = aura_stipple(cfg, rows, inks, noise, dist, grid, mut slots, mut marks, 0)
+        check_stipple(slots, marks, count, expected[kind.to_u32()])
+        assert marks_finish([0i32], inks, 97, mut slots, mut marks, count) == count
+    }
+}
+
+test "plume heat follows the source upstream in two-pixel steps and fades to zero" {
+    let dist = [0u16; 82688]
+    for i in 0..7 { dist[(56 + 2 * i) * 272 + 56] = ((6 - i) * 10).to_u16() }
+    let noise = [255u8; 4096]
+    let cfg = [0.0f64, 0.0, 1.0, 7.0, 12.0, 2.72, 1.0, 1.0, 1.0, 8.0, 16.0, 0.0]
+    let grid = [9.0f32; 28]
+    assert aura_heat_grid(dist, noise, cfg, mut grid) == 7
+    assert grid[24] == 1.0 && grid[0] == 0.0
+    for i in 1..7 {
+        assert grid[4 * i] > grid[4 * i - 4]
+        assert grid[4 * i + 1] == 0.61
+        assert grid[4 * i + 2] == 1.0
+        assert grid[4 * i + 3] == ((6 - i) * 2).to_f32()
+    }
+    cfg[8] = -1.0
+    assert aura_heat_grid(dist, noise, cfg, mut grid) == 7
+    assert grid[16] == 0.0 && grid[17] == 0.0 && grid[18] == 0.0
+}
+
+test "chamfer lookup rounds like JS and extends a padded corner in Euclidean pixels" {
+    let dist = [0u16; 82688]
+    dist[0] = 7
+    dist[82687] = 15
+    assert dist_at(dist, -56.5, -56.5) == 1.4
+    assert dist_at(dist, -59.0, -60.0) == 6.4
+    assert dist_at(dist, 218.0, 251.0) == 8.0
+}
+
+test "value noise interpolates across the tile seam and stays in range" {
+    let noise = [0u8; 4096]
+    noise[63] = 255
+    noise[64] = 255
+    assert n(noise, -1.0, 0.0) == 1.0
+    assert n(noise, 63.75, 0.0) == 0.15625
+    assert n(noise, -0.5, 0.5) == 0.5
+    for i in 0..65 {
+        for j in 0..65 {
+            let v = n(noise, i.to_f64() / 32.0 - 1.5, j.to_f64() / 32.0 - 0.5)
+            assert v >= 0.0 && v <= 1.0
+        }
+    }
+}

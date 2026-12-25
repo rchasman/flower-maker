@@ -1,6 +1,6 @@
 import type { Plate } from "./bake.ts";
 import type { LightUniform } from "./lighting.ts";
-import type { MarkPixel } from "./marks.ts";
+import type { PackedMarks } from "./marks.ts";
 import type { Instance } from "./placement.ts";
 export interface PressView {
   width: number;
@@ -9,7 +9,7 @@ export interface PressView {
 }
 export interface PressFrame {
   instances: readonly Instance[];
-  marks?: readonly MarkPixel[];
+  marks?: PackedMarks;
   shakeX?: number;
   shakeY?: number;
   light?: LightUniform;

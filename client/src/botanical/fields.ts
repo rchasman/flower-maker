@@ -1,11 +1,12 @@
-import type { AuraKind } from "../data/flower-enums.ts";
+import type { BloodContext } from "./bloodWasm.ts";
+import { AURA_KINDS, type AuraKind } from "../data/flower-enums.ts";
 import { dischargeSlots } from "./auraLight.ts";
 import { PALETTE } from "./inks.ts";
 import type { Plot } from "./marks.ts";
 import { NOISE, grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
 import { clamp, dna01, fract, ROOT_X, ROOT_Y, smooth, tau } from "./raster.ts";
-import type { Silhouette } from "./silhouette.ts";
+import { DIST_SIZE, type Silhouette } from "./silhouette.ts";
 import { swayOffset } from "./wind.ts";
 
 const AURA_SEED = 0x51a7;
@@ -39,7 +40,7 @@ interface Output {
   fall: number;
   hueGrain: number;
 }
-interface Field {
+export interface Field {
   kind: AuraKind;
   shape: Silhouette;
   p: Instance;
@@ -63,7 +64,7 @@ export interface FieldSpec {
   inks: Ramp;
 }
 
-interface HeatGrid {
+export interface HeatGrid {
   left: number;
   top: number;
   width: number;
@@ -88,6 +89,7 @@ interface Pose {
   }[];
 }
 interface Samples {
+  last?: Instance;
   R: number;
   poses: Pose[];
   grid?: HeatGrid;
@@ -193,6 +195,23 @@ export function stipple(put: Plot, f: Field, spec: FieldSpec, strength = 1) {
   const { bounds: b } = plate,
     reach = plate.reach * growth;
   const cache = plantSamples(f, strength);
+  // A full native scan wins for a new or moving pose. On stationary rows the
+  // existing sparse candidate cache avoids scanning thousands of empty pixels.
+  if (put.stipple) {
+    const last = cache.last;
+    cache.last = p;
+    if (
+      !last ||
+      last.footX !== footX ||
+      last.footY !== footY ||
+      last.growth !== growth ||
+      last.bend !== bend ||
+      kind === "Storm" ||
+      kind === "Aurora" ||
+      kind === "Mist"
+    )
+      return put.stipple(f, strength);
+  }
   // Two copies of the same seed can share heat without evicting each other's grain.
   let pose = cache.poses.find(q => q.x === footX && q.y === footY);
   if (!pose) {
@@ -207,7 +226,7 @@ export function stipple(put: Plot, f: Field, spec: FieldSpec, strength = 1) {
     pose.rows.length = 0;
   }
   const limit = spec.primitive === plume ? 1.5 * R : R;
-  if (spec.primitive === plume) f.grid = heatGrid(f, cache, limit);
+  if (spec.primitive === plume) f.grid = heatGrid(f, cache, limit, put.heat);
   const out: Output = {
     density: 0,
     energy: 0,
@@ -288,7 +307,7 @@ export function stipple(put: Plot, f: Field, spec: FieldSpec, strength = 1) {
   }
 }
 
-function heatGrid(f: Field, cache: Samples, H: number) {
+function heatGrid(f: Field, cache: Samples, H: number, native: Plot["heat"]) {
   const { p, shape, R, kind, T } = f,
     { bounds: b } = p.plate,
     c = shape.crown;
@@ -325,6 +344,10 @@ function heatGrid(f: Field, cache: Samples, H: number) {
   if (grid.bucket === bucket && grid.speed === speed) return grid;
   grid.bucket = bucket;
   grid.speed = speed;
+  if (native) {
+    native(f, grid);
+    return grid;
+  }
   const { left, top, width, height, heat, source, wisp, gap } = grid;
   const dir = kind === "Shadow" ? -1 : 1,
     time = ((bucket - phase) * speed) / 15;
@@ -585,4 +608,185 @@ export function discharge(
         put(x + Math.cos(a) * 3, y + Math.sin(a) * 3, PALETTE[24]!, behind);
       }
   }
+}
+
+// The maximum radius is 19 + 25 * 2. Reserve the whole padded half-resolution tile.
+export function createBloodStipple({ blood, noise }: BloodContext) {
+  const mem = blood.memory,
+    cfg = mem.alloc(24 * 8),
+    inks = mem.alloc(20 * 4),
+    rowBuffer = mem.buffer();
+  const gridBuffer = mem.buffer();
+  gridBuffer(188 * 204 * 16);
+  const resident = mem.resident<Uint16Array>(DIST_SIZE * 2, (ptr, dist) =>
+    mem.u16(ptr, DIST_SIZE).set(dist),
+  );
+  function heatGridNative(
+    f: Field,
+    gx: number,
+    gy: number,
+    gw: number,
+    gh: number,
+  ) {
+    const { p, shape, R, kind, T } = f;
+    const speed = p.ambience!.auraSpeed,
+      phase = dna01(p.seed, 711),
+      bucket = Math.floor((speed ? T / speed : 0) * 15 + phase);
+    const length = gw * gh * 4,
+      grid = gridBuffer(length * 4);
+    mem
+      .f64(cfg, 12)
+      .set([
+        gx,
+        gy,
+        gw,
+        gh,
+        1.5 * R,
+        0.34 * R,
+        1,
+        speed,
+        kind === "Shadow" ? -1 : 1,
+        shape.crown.maxY,
+        shape.crown.maxY + R,
+        (bucket - phase) / 15,
+      ]);
+    blood.bk_aura_heat(
+      resident(shape.dist),
+      DIST_SIZE,
+      noise,
+      NOISE.length,
+      cfg,
+      12,
+      grid,
+      length,
+    );
+    return grid;
+  }
+  function heat(f: Field, output: HeatGrid) {
+    const { left, top, width, height, heat, source, wisp } = output;
+    const grid = heatGridNative(f, left, top, width, height);
+    const cells = mem.f32(grid, width * height * 4);
+    for (let i = 0; i < heat.length; i++) {
+      heat[i] = cells[4 * i]!;
+      source[i] = cells[4 * i + 1]!;
+      wisp[i] = cells[4 * i + 2]!;
+    }
+  }
+  const stipple = (
+    f: Field,
+    strength: number,
+    width: number,
+    height: number,
+    dx: number,
+    dy: number,
+    slots: number,
+    marks: number,
+    count: number,
+  ) => {
+    const { kind, shape, p, R, T, ramp, hues } = f,
+      { growth, footX, footY, bend, plate } = p,
+      b = plate.bounds,
+      c = shape.crown;
+    const pluming =
+        kind === "Flame" || kind === "Shadow" || kind === "Ethereal",
+      limit = pluming ? 1.5 * R : R;
+    const top = Math.max(
+        -dy,
+        Math.ceil(footY + (b.minY - ROOT_Y - limit) * growth),
+      ),
+      bottom = Math.min(
+        height - 1 - dy,
+        Math.floor(footY + (b.maxY - ROOT_Y + limit) * growth),
+      );
+    if (top > bottom) return count;
+    const rows = rowBuffer(height * 4),
+      offsets = mem.i32(rows, bottom - top + 1),
+      reach = plate.reach * growth;
+    let left = width - dx,
+      right = -dx - 1;
+    for (let y = top; y <= bottom; y++) {
+      const sway = swayOffset(bend, reach, clamp(footY - y, 0, reach));
+      offsets[y - top] = sway;
+      left = Math.min(
+        left,
+        Math.ceil(footX + sway + (b.minX - ROOT_X - limit) * growth),
+      );
+      right = Math.max(
+        right,
+        Math.floor(footX + sway + (b.maxX - ROOT_X + limit) * growth),
+      );
+    }
+    if (right < -dx || left >= width - dx) return count;
+    const dist = resident(shape.dist);
+    let gx = 0,
+      gy = 0,
+      gw = 0,
+      grid = 0,
+      length = 0;
+    if (pluming) {
+      gx = Math.floor(b.minX - limit);
+      gy = Math.floor(b.minY - limit);
+      gw = Math.ceil((b.maxX + limit - gx) / 2) + 2;
+      const gh = Math.ceil((b.maxY + limit - gy) / 2) + 2;
+      length = gw * gh * 4;
+      grid = heatGridNative(f, gx, gy, gw, gh);
+    }
+    const colors = mem.u32(inks, 20);
+    colors.set(ramp);
+    let end = 4;
+    for (const hue of hues)
+      if (hue !== ramp) {
+        colors.set(hue, end);
+        end += 4;
+      }
+    mem
+      .f64(cfg, 24)
+      .set([
+        AURA_KINDS.indexOf(kind),
+        width,
+        height,
+        left,
+        right,
+        top,
+        bottom,
+        footX,
+        footY,
+        growth,
+        dx,
+        dy,
+        R,
+        T,
+        strength,
+        b.minY,
+        c.minY,
+        c.maxY,
+        c.cx,
+        c.cy,
+        c.halfW,
+        gx,
+        gy,
+        gw,
+      ]);
+    const n = width * height;
+    return blood.bk_aura_stipple(
+      cfg,
+      24,
+      rows,
+      bottom - top + 1,
+      inks,
+      end,
+      noise,
+      NOISE.length,
+      dist,
+      DIST_SIZE,
+      grid,
+      length,
+      slots,
+      n,
+      marks,
+      n * 2,
+      count,
+    );
+  };
+  return { stipple, heat };
 }

@@ -1,0 +1,149 @@
+namespace botanical
+
+// Fixtures use angle byte 0 (perpendicular 0,1) unless otherwise noted.
+priv fn press_fixture(texels: [u32], noise: [u8], cfg: [i32], mut words: [u32], mut fields: [u32], mut crown: [i32]) -> u32 {
+    let face = [
+        10u8, 11, 11, 12, 13, 13, 14,
+        9, 10, 11, 12, 13, 14, 15,
+        9, 9, 10, 12, 14, 15, 15,
+        8, 8, 8, 0, 0, 0, 0,
+        7, 7, 6, 4, 2, 1, 1,
+        7, 6, 5, 4, 3, 2, 1,
+        6, 5, 5, 4, 3, 3, 2,
+    ]
+    let scratch = [0u32; 30720]
+    let px = [0.0f32; 256]
+    let py = [1.0f32; 256]
+    px[1] = -0.02463744953274727
+    px[2] = -0.04925994202494621
+    px[3] = -0.0738525241613388
+    px[64] = -0.9999810457229614
+    py[1] = 0.9996964335441589
+    py[2] = 0.9987859725952148
+    py[3] = 0.9972691535949707
+    py[64] = -0.006159944925457239
+    compute_engrave(texels, noise, px, py, face, cfg, mut words, mut fields, mut scratch, mut crown)
+}
+
+test "engrave packs signed threshold, outline, ramp, archival step and clears reused buffers" {
+    let texels = [0u32; 30720]
+    texels[0] = 0xff004580
+    texels[1] = 0x22ff
+    texels[160] = 0x1300
+    let words = [1u32; 30720]
+    let fields = [1u32; 30720]
+    let crown = [-1i32, -1]
+    let cfg = [0i32, 0, 1, 1, 3, 0]
+    assert press_fixture(texels, [128u8; 4096], cfg, mut words, mut fields, mut crown) == 3
+    assert crown[0] == 0 && crown[1] == 0
+    assert words[0] == 0xfe164508 && words[1] == 0x0a22220f && words[160] == 0xffb41308
+    assert words[161] == 0 && fields[30719] == 0
+    assert fields[0] == 0xfa400000 && fields[1] == 0xff850700 && fields[160] == 0xf5050700
+}
+
+test "engrave accepts the empty raster bounds and clears the previous plate" {
+    let texels = [0u32; 30720]
+    let words = [1u32; 30720]
+    let fields = [1u32; 30720]
+    let crown = [-1i32, -1]
+    let cfg = [160i32, 192, 0, 0, 0, 3]
+    assert press_fixture(texels, [128u8; 4096], cfg, mut words, mut fields, mut crown) == 0
+    assert crown[0] == 80000 && crown[1] == 192000
+    for i in 0..30720 { assert words[i] == 0 && fields[i] == 0 }
+}
+
+test "engrave uses the signed perpendicular to break ties across a vein plateau" {
+    // Angle 64 points left. Of two equally bright columns only the left one
+    // passes tone >= a && tone > b, with b sampled one pixel to the left.
+    let texels = [0u32; 30720]
+    for y in 0..5 {
+        for x in 0..4 {
+            texels[y * 160 + x] = if x == 1 || x == 2 { 0x4040ffu32 } else { 0x404080u32 }
+        }
+    }
+    let words = [0u32; 30720]
+    let fields = [0u32; 30720]
+    let crown = [0i32, 0]
+    let cfg = [0i32, 0, 3, 4, 0, 3]
+    assert press_fixture(texels, [128u8; 4096], cfg, mut words, mut fields, mut crown) == 20
+    assert (fields[321] & 255) == 255 && (fields[322] & 255) == 96
+}
+
+test "engrave grows three inward shells and never wraps opposite tile edges" {
+    let texels = [0u32; 30720]
+    for y in 0..9 {
+        for x in 0..9 {
+            texels[y * 160 + x] = 0x2080
+            texels[y * 160 + 159 - x] = 0x2080
+        }
+    }
+    let words = [0u32; 30720]
+    let fields = [0u32; 30720]
+    let crown = [0i32, 0]
+    let cfg = [0i32, 0, 159, 8, 0, 5]
+    assert press_fixture(texels, [128u8; 4096], cfg, mut words, mut fields, mut crown) == 162
+    assert crown[0] == 80000 && crown[1] == 0
+    let i = 4u64 * 160
+    assert fields[i] >> 24 == 0xf8 && fields[i + 159] >> 24 == 0xf0
+    assert fields[i + 1] >> 24 == 0x88 && fields[i + 2] >> 24 == 0x38
+    assert fields[i + 3] >> 24 == 0
+    assert (fields[i] & 255) == 255 && (fields[i + 1] & 255) == 110
+    assert (fields[i + 2] & 255) == 40 && (fields[i + 3] & 255) == 0
+}
+
+priv fn plate_digest(data: [u32]) -> u32 {
+    let h = 0u32
+    for v in data { h = hash_u32(h ^ v) }
+    h
+}
+
+test "engrave matches canvasPress words and fields for none and all nine bio patterns" {
+    // Oracle: engravedPlate(plate, 0xdeadbeef, pattern), folding both complete
+    // output arrays with raster.hash(h ^ v). Include holes, organ seams, a ridge,
+    // and two nearby petal stars. The four angles are PERP_X/Y[0..4].
+    let noise = [0u8; 4096]
+    for i in 0..4096 { noise[i] = ((i * 37 + (i / 64) * 71) & 255).to_u8() }
+    noise[3252] = 0
+    noise[3393] = 0
+    noise[3771] = 1
+    noise[3893] = 2
+    let texels = [0u32; 30720]
+    for y in 177u32..=191 {
+        for x in 0u32..=23 {
+            if (x + 3 * y) % 17 == 0 { continue }
+            let organ = if x < 3 { 1u32 } else if y < 179 { 2u32 } else if x > 20 { 5u32 } else { 4u32 }
+            let tone = if y == 185 { 255u32 } else { (y * 41 + x * 13) & 255 }
+            texels[(y * 160 + x).to_u64()] = ((x * 19 + y * 3) << 24) | (((x + 5 * y) % 4) << 16) | (organ << 12) | ((x % 8) << 8) | tone
+        }
+    }
+    let expected = [0x01297d61u32, 0x9f8a5a29, 0x9f8a5a29, 0x35d19fdc, 0x1c9d48ae,
+                    0x1063c10f, 0x51f2b8f5, 0xf335ccad, 0x1f749d2a, 0x26504a63]
+    let words = [0u32; 30720]
+    let fields = [0u32; 30720]
+    let crown = [0i32, 0]
+    for pattern in 0..10 {
+        let cfg = [0i32, 177, 23, 191, -559038737, pattern.to_i32()]
+        assert press_fixture(texels, noise, cfg, mut words, mut fields, mut crown) == 339
+        assert crown[0] == 12000 && crown[1] == 185000
+        assert plate_digest(words) == 0xac9f8a59
+        assert plate_digest(fields) == expected[pattern]
+    }
+}
+
+test "engrave prunes four-pixel ridges but keeps five-pixel veins and their halo" {
+    let texels = [0u32; 30720]
+    for y in 0..7 {
+        for x in 0..20 {
+            let ridge = y == 3 && (x < 4 || (x >= 10 && x < 15))
+            texels[y * 160 + x] = if ridge { 0x40ffu32 } else { 0x4080u32 }
+        }
+    }
+    let words = [0u32; 30720]
+    let fields = [0u32; 30720]
+    let crown = [0i32, 0]
+    let cfg = [0i32, 0, 19, 6, 0, 3]
+    assert press_fixture(texels, [128u8; 4096], cfg, mut words, mut fields, mut crown) == 140
+    assert (fields[481] & 255) == 0 && (fields[490] & 255) == 255
+    assert (fields[489] & 255) == 96 && (fields[488] & 255) == 32
+    assert (fields[487] & 255) == 0
+}

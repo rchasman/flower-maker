@@ -1,0 +1,80 @@
+namespace botanical
+
+test "silhouette sweeps both ways without wrapping across padded rows" {
+    let texels = [0u32; 30720]
+    texels[0] = 0xff004580
+    let dist = [0u16; 82688]
+    let crown = [-1i32; 4]
+    let scratch = [0u32; 30720]
+    let edges = [0xffffffffu32; 32]
+    let count = compute_silhouette(texels, [0i32, 0, 0, 0], mut dist, mut scratch, mut edges, mut crown)
+    assert count == 1 && edges[0] == 0
+    let origin = 56u64 * 272 + 56
+    assert dist[origin] == 0
+    assert dist[origin - 1] == 5 && dist[origin + 273] == 7
+    assert dist[origin + 2] == 10
+    // The knight move beats the axial + diagonal path (5 + 7 = 12).
+    assert dist[origin - 545] == 11 && dist[origin + 274] == 11
+    assert dist[origin + 546] == 14 && dist[origin + 12] == 60
+    // silhouette.ts at the four padded corners, in fifths of a pixel.
+    assert dist[0] == 392 && dist[271] == 1131
+    assert dist[82688 - 272] == 1291 && dist[82687] == 1633
+    assert dist[origin + 214] == 1070 && dist[origin + 215] == 1075
+    let h = 0u32
+    for d in dist {
+        assert d != 12
+        h = hash_u32(h ^ d.to_u32())
+    }
+    assert h == 0x6ee1d6f9
+}
+
+test "silhouette samples 32 petal edges in raster order and excludes foliage from crown" {
+    let texels = [0u32; 30720]
+    texels[0] = 0x1000
+    for i in 0..50 { texels[160 + i] = 0xff004580 }
+    texels[320] = 0x2000
+    let dist = [0u16; 82688]
+    let crown = [-1i32; 4]
+    let scratch = [0u32; 30720]
+    let edges = [0xffffffffu32; 32]
+    let count = compute_silhouette(texels, [0i32, 0, 49, 2], mut dist, mut scratch, mut edges, mut crown)
+    assert count == 32
+    assert crown[0] == 0 && crown[1] == 1 && crown[2] == 49 && crown[3] == 1
+    assert dist[56 * 272 + 56] == 0
+    let xs = [0u32, 1, 3, 4, 6, 7, 9, 10, 12, 14, 15, 17, 18, 20, 21, 23,
+              25, 26, 28, 29, 31, 32, 34, 35, 37, 39, 40, 42, 43, 45, 46, 48]
+    for i in 0..32 { assert edges[i] == 0x100u32 + xs[i] }
+}
+
+test "silhouette keeps enclosed petal bounds but falls back to the full perimeter" {
+    let texels = [0u32; 30720]
+    for y in 189..192 {
+        for x in 157..160 { texels[y * 160 + x] = 0x2000 }
+    }
+    texels[190 * 160 + 158] = 0x4000
+    let dist = [0u16; 82688]
+    let crown = [-1i32; 4]
+    let scratch = [0u32; 30720]
+    let edges = [0xffffffffu32; 32]
+    let count = compute_silhouette(texels, [157i32, 189, 159, 191], mut dist, mut scratch, mut edges, mut crown)
+    assert count == 8
+    assert crown[0] == 158 && crown[1] == 190 && crown[2] == 158 && crown[3] == 190
+    let expected = [0xbd9du32, 0xbd9e, 0xbd9f, 0xbe9d, 0xbe9f, 0xbf9d, 0xbf9e, 0xbf9f]
+    for i in 0..8 { assert edges[i] == expected[i] }
+}
+
+test "silhouette uses plate bounds without petals and resets the field on an empty plate" {
+    let texels = [0u32; 30720]
+    texels[161] = 0x1000
+    let bounds = [0i32, 0, 4, 3]
+    let dist = [0u16; 82688]
+    let crown = [-1i32; 4]
+    let scratch = [0u32; 30720]
+    let edges = [0xffffffffu32; 32]
+    assert compute_silhouette(texels, bounds, mut dist, mut scratch, mut edges, mut crown) == 1
+    for i in 0..4 { assert crown[i] == bounds[i] }
+    assert edges[0] == 0x0101
+    texels[161] = 0
+    assert compute_silhouette(texels, bounds, mut dist, mut scratch, mut edges, mut crown) == 0
+    for i in 0..82688 { assert dist[i] == 60000 }
+}

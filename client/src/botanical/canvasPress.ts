@@ -1,5 +1,6 @@
 import { ROOT_X, ROOT_Y, TILE_H, TILE_W, type Plate } from "./bake.ts";
 import { auraPlantLight, NO_AURA_LIGHT } from "./auraLight.ts";
+import { getKernels } from "./bloodWasm.ts";
 import { inkRamp, unpackRgb, PALETTE } from "./inks.ts";
 import {
   ARCHIVAL_LIGHT,
@@ -14,13 +15,40 @@ import { instanceBounds, materialAt, type Instance } from "./placement.ts";
 import { clamp, smooth, tau } from "./raster.ts";
 import { swayOffset } from "./wind.ts";
 import type { Press, PressView, PressFrame } from "./press.ts";
-const perpX = Float32Array.from(
+export const PERP_X = Float32Array.from(
   { length: 256 },
   (_, i) => -Math.sin((i * 6.2831853) / 255),
 );
-const perpY = Float32Array.from({ length: 256 }, (_, i) =>
+export const PERP_Y = Float32Array.from({ length: 256 }, (_, i) =>
   Math.cos((i * 6.2831853) / 255),
 );
+// round(atan2(ny, nx) * 8 / pi) mod 16 for normals in [-3, 3].
+// prettier-ignore
+export const FACE_TABLE = Uint8Array.of(
+  10, 11, 11, 12, 13, 13, 14,
+  9, 10, 11, 12, 13, 14, 15,
+  9, 9, 10, 12, 14, 15, 15,
+  8, 8, 8, 0, 0, 0, 0,
+  7, 7, 6, 4, 2, 1, 1,
+  7, 6, 5, 4, 3, 2, 1,
+  6, 5, 5, 4, 3, 3, 2,
+);
+
+// Keep range reduction and Horner evaluation identical to num.blood.
+function dsin(angle: number) {
+  let x = angle - tau * Math.floor((angle + Math.PI) / tau);
+  if (x > Math.PI * 0.5) x = Math.PI - x;
+  if (x < -Math.PI * 0.5) x = -Math.PI - x;
+  const z = x * x;
+  let p = -1 / 1307674368000;
+  p = 1 / 6227020800 + z * p;
+  p = -1 / 39916800 + z * p;
+  p = 1 / 362880 + z * p;
+  p = -1 / 5040 + z * p;
+  p = 1 / 120 + z * p;
+  p = -1 / 6 + z * p;
+  return x * (1 + z * p);
+}
 // Freeze the original engraving once per plate. WGSL transcendental functions
 // need not round like JS. Store the signed Q10 distance from the dither
 // threshold, the exact archival step, and the organ/ramp in one word.
@@ -34,8 +62,8 @@ function engrave(
   const organ = (m >>> 12) & 15,
     ramp = (m >>> 8) & 7,
     angle = (m >>> 16) & 255;
-  const x = perpX[angle]!,
-    y = perpY[angle]!,
+  const x = PERP_X[angle]!,
+    y = PERP_Y[angle]!,
     sun = -0.6 * x - 0.8 * y;
   let tone = (m & 255) / 255 - 0.072 * sun + 0.05 * (qy / 192 - 0.5);
   const outline = organ === 2 && tone > 0.84;
@@ -44,7 +72,7 @@ function engrave(
   tone -= ((m >>> 24) / 255) * 0.42;
   const threshold =
     organ <= 3
-      ? 0.5 + 0.46 * Math.sin((qx * x + qy * y) * 2.37 + (seed & 7))
+      ? 0.5 + 0.46 * dsin((qx * x + qy * y) * 2.37 + (seed & 7))
       : grain;
   const shade = clamp(tone) * 3,
     step = Math.floor(shade);
@@ -97,7 +125,8 @@ function silhouette(
           const neighbor = materialAt(plate, x + dx, y + dy);
           if (edges && (plate.texels[i]! ^ neighbor) & 0xf000) fields[i] = 255;
           if (neighbor) continue;
-        } else if (fields[j]! >>> 28 <= edge) continue;
+        } else if (x + dx < 0 || x + dx >= TILE_W || fields[j]! >>> 28 <= edge)
+          continue;
         boundary = true;
         nx += dx;
         ny += dy;
@@ -109,21 +138,23 @@ function silhouette(
             const outside =
               edge === 15
                 ? !materialAt(plate, x + dx, y + dy)
-                : fields[i + dy * TILE_W + dx]! >>> 28 > edge;
+                : x + dx >= 0 &&
+                  x + dx < TILE_W &&
+                  fields[i + dy * TILE_W + dx]! >>> 28 > edge;
             if (outside) {
               nx += dx;
               ny += dy;
             }
           }
-        const face = Math.round((Math.atan2(ny, nx) * 16) / tau) & 15;
+        const face = FACE_TABLE[(ny + 3) * 7 + nx + 3]!;
         fields[i] = fields[i]! | (edge << 28) | (face << 24);
       }
     }
   }
 }
 function ridge(plate: Plate, x: number, y: number, m: number, angle: number) {
-  const dx = Math.round(perpX[angle]!),
-    dy = Math.round(perpY[angle]!);
+  const dx = Math.round(PERP_X[angle]!),
+    dy = Math.round(PERP_Y[angle]!);
   const a = materialAt(plate, x - dx, y - dy),
     b = materialAt(plate, x + dx, y + dy);
   if (((a ^ m) | (b ^ m)) & 0xf000) return false;
@@ -190,7 +221,7 @@ function photophores(
       y = Math.floor(i / TILE_W);
     for (let dy = -2; dy <= 2; dy++)
       for (let dx = -2; dx <= 2; dx++) {
-        const d = Math.hypot(dx, dy);
+        const d = Math.sqrt(dx * dx + dy * dy);
         paint(
           x + dx,
           y + dy,
@@ -233,6 +264,16 @@ export function engravedPlate(
 ): EngravedPlate {
   const hit = engravings.get(plate);
   if (hit?.seed === seed && hit.bioPattern === bioPattern) return hit;
+  const accelerated = getKernels().engrave;
+  const engraving = (accelerated ?? engraveReference)(plate, seed, bioPattern);
+  engravings.set(plate, engraving);
+  return engraving;
+}
+export function engraveReference(
+  plate: Plate,
+  seed: number,
+  bioPattern = "",
+): EngravedPlate {
   const words = new Uint32Array(TILE_W * TILE_H),
     fields = new Uint32Array(words.length);
   const { bounds: b, texels } = plate;
@@ -264,7 +305,7 @@ export function engravedPlate(
       organ = (m >>> 12) & 15;
     const dx = x - crownX,
       dy = y - crownY,
-      d = Math.hypot(dx, dy),
+      d = Math.sqrt(dx * dx + dy * dy),
       angle = (m >>> 16) & 255;
     const film = Math.round(2 * angle + 5 * d + (m & 255) / 2) & 255,
       wave = Math.round(d * 7) & 255;
@@ -290,9 +331,16 @@ export function engravedPlate(
         break;
       case "Stripes": {
         const rays = 6 + (seed % 5);
-        bio = Math.round(
-          255 * smooth(0.3, 1, Math.cos(Math.atan2(dy, dx) * rays)),
-        );
+        const ux = d ? dx / d : 1,
+          uy = d ? dy / d : 0;
+        let re = 1,
+          im = 0;
+        for (let j = 0; j < rays; j++) {
+          const next = re * ux - im * uy;
+          im = re * uy + im * ux;
+          re = next;
+        }
+        bio = Math.round(255 * smooth(0.3, 1, re));
         break;
       }
       case "Fractal":
@@ -308,11 +356,9 @@ export function engravedPlate(
   if (bioPattern === "Edges") halo(plate, pixels, fields, 110, 40);
   if (points.length)
     photophores(plate, fields, points, bioPattern === "Constellation");
-  const engraving = { seed, bioPattern, words, fields, crownX, crownY };
-  engravings.set(plate, engraving);
-  return engraving;
+  return { seed, bioPattern, words, fields, crownX, crownY };
 }
-const patterns = [
+export const patterns = [
   "",
   "Whole",
   "Pulse",
@@ -485,6 +531,19 @@ export function composeFrame(
   ground: Uint32Array,
   plates: readonly Plate[],
   frame: PressFrame,
+): void {
+  const compose = getKernels().compose;
+  if (compose)
+    return compose(outPixels, visibility, view, ground, plates, frame);
+  composeReference(outPixels, visibility, view, ground, plates, frame);
+}
+export function composeReference(
+  outPixels: Uint32Array,
+  visibility: Uint32Array,
+  view: PressView,
+  ground: Uint32Array,
+  plates: readonly Plate[],
+  frame: PressFrame,
 ) {
   outPixels.set(ground);
   visibility.fill(0);
@@ -546,9 +605,14 @@ export function composeFrame(
         if (visibility[index]! <= 1)
           outPixels[index] = groundLight(outPixels[index]!, x, y, light);
       }
-  for (const m of frame.marks ?? [])
-    if (!m.groundOnly || visibility[m.index]! <= 1)
-      outPixels[m.index] = m.color;
+  if (!frame.marks) return;
+  const { count, words } = frame.marks;
+  for (let i = 0; i < count * 2; i += 2) {
+    const key = words[i]!,
+      index = key & 0x7fffffff;
+    if (!(key & 0x80000000) || visibility[index]! <= 1)
+      outPixels[index] = words[i + 1]!;
+  }
 }
 export function createCanvasPress(): Press {
   const canvas = document.createElement("canvas"),

@@ -8,13 +8,9 @@ import { generateSoilBed } from "../botanical/bed.ts";
 import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
 import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
 import { unpackRgb } from "../botanical/inks.ts";
-import {
-  markLight,
-  packLightUniform,
-  type LightMode,
-} from "../botanical/lighting.ts";
+import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
 import { clamp } from "../botanical/raster.ts";
-import { appendBloomBursts, type BloomBurst } from "../botanical/particles.ts";
+import type { BloomBurst } from "../botanical/particles.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
@@ -468,6 +464,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       shakeY,
       effects,
       bloomBursts,
+      gustBursts,
       selectedId: props().selectedId?.toString(),
       targetId: target?.placement.id,
       tether:
@@ -480,31 +477,6 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             }
           : undefined,
     });
-    if (gustBursts.length) {
-      // Sample five stable rays from each burst before its particles start fading.
-      // Keep their travel short and preserve one mark per pixel for stampMarks.
-      const occupied = new Set(marks.map(m => m.index));
-      for (const burst of gustBursts) {
-        let ray = 0;
-        appendBloomBursts(
-          (px, py, ink) => {
-            if (ray++ % 5 !== 0) return;
-            const x = Math.round(burst.x + (px - burst.x) * 0.5) + shakeX;
-            const y = Math.round(burst.y + (py - burst.y) * 0.5) + shakeY;
-            if (x < 0 || y < 0 || x >= width || y >= height) return;
-            const index = y * width + x;
-            if (occupied.has(index)) return;
-            occupied.add(index);
-            marks.push({
-              index,
-              color: markLight(ink, x, y, light),
-              groundOnly: false,
-            });
-          },
-          [burst],
-        );
-      }
-    }
     frame = { instances, marks, shakeX, shakeY, light, time };
     press.draw(frame);
   }

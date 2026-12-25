@@ -1,0 +1,62 @@
+namespace botanical
+
+test "mark grain wraps negative positions and seed offsets like grainAt" {
+    let noise = [0u8; 4096]
+    noise[3901] = 94
+    assert mark_grain(noise, -2, -3, -1) == 0.369140625
+}
+
+test "mark puts reuse one slot and never cover foreground with ground" {
+    let slots = [0u32; 6]
+    let marks = [0u32; 12]
+    let count = marks_put(1, 1, 11, true, false, 3, 2, mut slots, mut marks, 0)
+    assert count == 1 && slots[4] == 1 && marks[0] == 0x80000004
+    count = marks_put(1, 1, 22, false, true, 3, 2, mut slots, mut marks, count)
+    count = marks_put(1, 1, 33, true, false, 3, 2, mut slots, mut marks, count)
+    assert count == 1 && slots[4] == 1
+    assert marks[0] == 0x40000004 && marks[1] == 22
+}
+
+test "mark plot clips quads and preserves signed color bits and both flags" {
+    let slots = [0u32; 4]
+    let marks = [0u32; 8]
+    let stage = [-1i32, 1, 33, 0, 2, 0, 44, 0, 1, 0, -2, 3, 0, 1, 55, 2]
+    let count = marks_plot(stage, 2, 2, mut slots, mut marks, 0)
+    assert count == 2 && slots[1] == 1 && slots[2] == 2
+    assert marks[0] == 0xc0000001 && marks[1] == 0xfffffffe
+    assert marks[2] == 0x40000002 && marks[3] == 55
+}
+
+test "mark finish lights only staged ink, retains ground and clears occupied slots" {
+    let light = [2i32, 51, 34, 12, 576, -20, 120, 90]
+    let palette = [0u32; 32]
+    let slots = [0u32; 1680]
+    let marks = [0u32; 4]
+    let count = marks_put(32, 13, 0xff345678, true, true, 120, 14, mut slots, mut marks, 0)
+    count = marks_put(0, 0, 0xff345678, false, false, 120, 14, mut slots, mut marks, count)
+    assert marks_finish(light, palette, 120, mut slots, mut marks, count) == 2
+    assert marks[0] == 0x80000638 && marks[1] == 0xff447697
+    assert marks[2] == 0 && marks[3] == 0xff345678
+    assert slots[1592] == 0 && slots[0] == 0
+}
+
+test "mark contact matches the clipped shaken target row from buildMarks" {
+    // Seed 257 samples NOISE[65..83] along the visible half of the center row.
+    let row = [249u8, 61, 5, 228, 93, 190, 137, 18, 207, 174, 251, 8, 166, 225, 183, 150, 101, 17]
+    let noise = [0u8; 4096]
+    for i in 0..18 { noise[65 + i] = row[i] }
+    let cfg = [-1i32, 1, 18, 1, 1, -1, 17, 13, 257]
+    let palette = [0u32; 14]
+    palette[6] = 0xff090909
+    palette[13] = 0xff7ae4ff
+    let slots = [0u32; 18]
+    let marks = [0u32; 36]
+    let count = marks_contact(cfg, noise, palette, mut slots, mut marks, 0)
+    let expected = [1u32, 2, 4, 5, 6, 7, 11, 15, 16, 17]
+    assert count == 10
+    for i in 0..10 {
+        assert marks[2 * i] == (0x80000000u32 | expected[i])
+        let color = if i < 7 { palette[6] } else { palette[13] }
+        assert marks[2 * i + 1] == color
+    }
+}

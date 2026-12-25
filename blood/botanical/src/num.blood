@@ -1,0 +1,43 @@
+namespace botanical
+
+pub fn js_round(x: f64) -> i32 {
+    let base = x.floor()
+    if x - base >= 0.5 { base.to_i32() + 1 } else { base.to_i32() }
+}
+
+pub fn clamp_f64(x: f64, low: f64, high: f64) -> f64 { x.max(low).min(high) }
+
+pub fn smoothstep(a: f64, b: f64, t: f64) -> f64 {
+    let v = clamp_f64((t - a) / (b - a), 0.0, 1.0)
+    v * v * (3.0 - 2.0 * v)
+}
+
+// Mirror the range reduction and Horner evaluation in canvasPress.ts.
+pub fn dsin(angle: f64) -> f64 {
+    let pi = 3.141592653589793
+    let tau = 2.0 * pi
+    let x = angle - tau * ((angle + pi) / tau).floor()
+    if x > pi * 0.5 { x = pi - x }
+    if x < -pi * 0.5 { x = -pi - x }
+    let z = x * x
+    let p = -1.0 / 1307674368000.0
+    p = 1.0 / 6227020800.0 + z * p
+    p = -1.0 / 39916800.0 + z * p
+    p = 1.0 / 362880.0 + z * p
+    p = -1.0 / 5040.0 + z * p
+    p = 1.0 / 120.0 + z * p
+    p = -1.0 / 6.0 + z * p
+    x * (1.0 + z * p)
+}
+
+pub fn sway_offset(bend: f64, reach: f64, up: f64) -> i32 {
+    let h = clamp_f64(up / reach.max(1.0), 0.0, 1.25)
+    (bend * h * h.sqrt() + 0.5).floor().to_i32()
+}
+
+@overflow(wrap)
+pub fn hash_u32(n: u32) -> u32 {
+    let x = (n ^ (n >> 16)) * 0x7feb352d
+    x = (x ^ (x >> 15)) * 0x846ca68b
+    x ^ (x >> 16)
+}

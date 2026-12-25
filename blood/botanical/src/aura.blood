@@ -1,0 +1,347 @@
+namespace botanical
+
+// Silhouette distances are in fifths of a pixel on the 160x192 plate + 56px padding.
+@inline
+priv fn dist_at(dist: [u16], x: f64, y: f64) -> f64 {
+    let a = js_round(x) + 56
+    let b = js_round(y) + 56
+    if a >= 0 && a < 272 && b >= 0 && b < 304 {
+        return dist[(b * 272 + a).to_u64()].to_f64() / 5.0
+    }
+    let u = std.num.clamp(a, 0, 271)
+    let v = std.num.clamp(b, 0, 303)
+    dist[(v * 272 + u).to_u64()].to_f64() / 5.0 + (x + 56.0 - u.to_f64()).hypot(y + 56.0 - v.to_f64())
+}
+
+@inline
+priv fn lattice(noise: [u8], x: i32, y: i32) -> f64 {
+    noise[((x & 63) + 64 * (y & 63)).to_u64()].to_f64() / 255.0
+}
+
+@inline
+priv fn unit_smooth(t: f64) -> f64 { smoothstep(0.0, 1.0, t) }
+
+// fields.ts n: smooth value noise on a torus, distinct from the screen grain.
+priv fn n(noise: [u8], x: f64, y: f64) -> f64 {
+    let i = x.floor().to_i32()
+    let j = y.floor().to_i32()
+    let u = unit_smooth(x - i.to_f64())
+    let v = unit_smooth(y - j.to_f64())
+    let top = (1.0 - u) * lattice(noise, i, j) + u * lattice(noise, i + 1, j)
+    let bottom = (1.0 - u) * lattice(noise, i, j + 1) + u * lattice(noise, i + 1, j + 1)
+    (1.0 - v) * top + v * bottom
+}
+
+@inline
+priv fn grid_mix(grid: [f32], l: u64, r: u64, u: f64) -> f64 {
+    (1.0 - u) * grid[l].to_f64() + u * grid[r].to_f64()
+}
+
+// cfg = [left, top, width, height, H=1.5R, spread=.34R, curl=1, speed, dir,
+//        crownY=crown.maxY, crownBottom=crown.maxY+R, T=(bucket-phase)/15].
+// Returns cells, not floats. Each downstream row is complete before it is read.
+pub fn aura_heat_grid(dist: [u16], noise: [u8], cfg: [f64], mut grid: [f32]) -> u32 {
+    let width = cfg[2].to_i32()
+    let height = cfg[3].to_i32()
+    let h = cfg[4]
+    let dir = cfg[8].to_i32()
+    let time = cfg[11] * cfg[7]
+    for row in 0..height.to_u64() {
+        let j = if dir > 0 { height - 1 - row.to_i32() } else { row.to_i32() }
+        let y = cfg[1] + 2.0 * j.to_f64()
+        let v = (y + cfg[8] * time * 15.0) / 21.0
+        let source = 1.0 - 0.78 * smoothstep(cfg[9], cfg[10], y)
+        let next_row = j + dir
+        for col in 0..width.to_u64() {
+            let k = 4 * (j.to_u64() * width.to_u64() + col)
+            let x = cfg[0] + 2.0 * col.to_f64()
+            // The JS gap plane rounds to f32 before the march uses it.
+            let gap = dist_at(dist, x, y).to_f32()
+            let d = gap.to_f64()
+            grid[k] = 0.0
+            grid[k + 1] = 0.0
+            grid[k + 2] = 0.0
+            grid[k + 3] = gap
+            if d >= h { continue }
+            let local = 1.0 - d / cfg[5]
+            if d > 0.0 && next_row >= 0 && next_row < height {
+                let curl = n(noise, x / 21.0, v) + 0.7 * n(noise, x / 9.0 + 17.0, v * 2.0)
+                    + 0.35 * n(noise, x / 4.5 + 41.0, v * 4.0) - 1.025
+                let q = clamp_f64(col.to_f64() + cfg[6] * curl, 0.0, cfg[2] - 1.0)
+                let a = q.floor().to_i32()
+                let u = q - a.to_f64()
+                let l = 4 * (next_row * width + a).to_u64()
+                let r = if a + 1 < width { l + 4 } else { l }
+                let next = grid_mix(grid, l, r, u) - 2.0 / h
+                if next > local && next > 0.0 {
+                    grid[k] = next.to_f32()
+                    grid[k + 1] = grid_mix(grid, l + 1, r + 1, u).to_f32()
+                    grid[k + 2] = grid_mix(grid, l + 2, r + 2, u).to_f32()
+                    continue
+                }
+            }
+            if local > 0.0 {
+                grid[k] = local.to_f32()
+                grid[k + 1] = source.to_f32()
+                grid[k + 2] = n(noise, x / 5.0, y / 16.0 + cfg[8] * time).to_f32()
+            }
+        }
+    }
+    (width * height).to_u32()
+}
+
+// Numeric IDs and density caps follow flower-enums.ts AURA_KINDS, not specs' key order.
+priv const MIST: i32 = 0
+priv const SPARKLE: i32 = 1
+priv const ETHEREAL: i32 = 2
+priv const PRISMATIC: i32 = 3
+priv const SHADOW: i32 = 4
+priv const FLAME: i32 = 5
+priv const FROST: i32 = 6
+priv const ELECTRIC: i32 = 7
+priv const AURORA: i32 = 8
+priv const NEBULA: i32 = 9
+priv const CRYSTAL: i32 = 10
+priv const MOONLIGHT: i32 = 11
+priv const SOLAR: i32 = 12
+priv const VOID: i32 = 13
+priv const RAINBOW: i32 = 14
+priv const STORM: i32 = 15
+priv const AURA_SEED: i32 = 0x51a7
+
+priv struct AuraField {
+    kind: i32, radius: f64, time: f64, min_y: f64,
+    crown_top: f64, crown_bottom: f64, cx: f64, cy: f64, half_width: f64,
+    left: f64, top: f64, width: u64
+}
+
+@derive(Copy)
+priv struct Threshold { grain: f64, fade: f64, strength: f64 }
+
+@inline
+priv fn Threshold.rejects(t: Threshold, ceiling: f64) -> bool {
+    t.grain >= ceiling * t.fade * t.strength
+}
+
+@derive(Copy)
+priv struct Dot {
+    density: f64 = 0.0, energy: f64 = 0.0, ramp: i32 = 0
+}
+
+priv fn fbm(noise: [u8], x: f64, y: f64) -> f64 {
+    (n(noise, x, y) + 0.5 * n(noise, 2.0 * x + 17.0, 2.0 * y)
+        + 0.25 * n(noise, 4.0 * x + 41.0, 4.0 * y)) / 1.75
+}
+
+priv fn hue(t: f64, grain: f64, size: i32) -> i32 {
+    let i = (t + grain).floor().to_i32()
+    ((i % size) + size) % size
+}
+
+priv fn moon(dist: [u16], x: f64, y: f64) -> f64 {
+    let dx = dist_at(dist, x + 1.0, y) - dist_at(dist, x - 1.0, y)
+    let dy = dist_at(dist, x, y + 1.0) - dist_at(dist, x, y - 1.0)
+    let len = dx.hypot(dy)
+    if len == 0.0 { return 0.8 }
+    (-0.6 * (dx / len) - 0.8 * (dy / len)).max(0.0)
+}
+
+@inline
+priv fn bilinear(grid: [f32], k: u64, stride: u64, u: f64, v: f64) -> f64 {
+    (1.0 - v) * grid_mix(grid, k, k + 4, u) + v * grid_mix(grid, k + stride, k + stride + 4, u)
+}
+
+priv fn plume(f: AuraField, grid: [f32], x: f64, y: f64, d: f64, threshold: Threshold) -> Dot {
+    let shadow = f.kind == SHADOW
+    let pool = if shadow { (-(y - 188.0).abs() / 4.0 - d / (0.55 * f.radius)).exp() } else { 0.0 }
+    let source = if shadow { 1.0 } else { 1.0 - 0.78 * smoothstep(f.crown_bottom, f.crown_bottom + f.radius, y - 2.0) }
+    let ceiling = 1.0 - (d - 5.0).max(0.0) / (2.4 * f.radius)
+    if threshold.rejects(0.38 * pool + 0.6 * source * ceiling.pow(1.5)) { return Dot {} }
+    let gx = (x - f.left) / 2.0
+    let gy = (y - f.top) / 2.0
+    if gx < 0.0 || gy < 0.0 || gx + 1.0 >= f.width.to_f64() { return Dot {} }
+    let u = gx - gx.floor()
+    let v = gy - gy.floor()
+    let stride = 4 * f.width
+    let k = gy.floor().to_u64() * stride + gx.floor().to_u64() * 4
+    if k + stride + 6 >= grid.len() { return Dot {} }
+    let h = bilinear(grid, k, stride, u, v)
+    let intensity = bilinear(grid, k + 1, stride, u, v)
+    let curl = bilinear(grid, k + 2, stride, u, v)
+    let value = h * h.sqrt() * intensity * (1.0 - (1.0 - h) * unit_smooth(1.2 - 1.6 * curl))
+    Dot { density: 0.6 * value + 0.38 * pool, energy: 1.35 * value + 0.4 * pool }
+}
+
+priv fn veil(f: AuraField, noise: [u8], x: f64, y: f64, d: f64, threshold: Threshold, grain: f64) -> Dot {
+    let r = f.radius
+    let t = f.time
+    if f.kind == AURORA {
+        let v = (f.crown_bottom - y) / (f.crown_bottom - f.crown_top + 1.0 + 1.3 * r)
+        let sides = 1.0 - smoothstep(f.half_width, f.half_width + r, (x - f.cx).abs())
+        let detail = unit_smooth(v * 6.0) * (1.0 - smoothstep(0.52, 1.0, v)) * sides
+        if threshold.rejects(0.54 * detail) { return Dot {} }
+        let ribbon = n(noise, x / 6.0 + 2.0 * n(noise, x / 32.0, y / 54.0 + t * 0.2), t * 0.32 + y / 110.0)
+        let energy = detail * (0.3 + 0.9 * ribbon)
+        return Dot { density: 0.45 * ribbon * energy, energy, ramp: hue(clamp_f64(v * 1.2, 0.0, 1.0) * 3.0, grain, 4) }
+    }
+    if f.kind == STORM {
+        if threshold.rejects(1.0) { return Dot {} }
+        let h = (f.min_y - y) / r
+        let billow = fbm(noise, x / 17.0 + t * 0.28, y / 12.0)
+        let energy = unit_smooth((h - 0.12) * 6.0) * unit_smooth((0.52 + 0.52 * billow - h) * 6.0) * (0.38 + billow)
+        return Dot { density: 0.48 * energy, energy }
+    }
+    let frost = f.kind == FROST
+    let rime = 0.0
+    let band = 0.0
+    let fall = (-d / r / 0.64).exp()
+    if frost {
+        rime = 0.6 * (-d / 1.6).exp() * unit_smooth(1.6 * n(noise, x / 1.7, y / 1.7) - 0.3)
+        if threshold.rejects(rime + 0.162 * fall) { return Dot {} }
+        band = 0.45 * unit_smooth((y - f.crown_top + 4.0) / 10.0)
+    } else {
+        let rise = unit_smooth((y - 188.0 + r) / (0.8 * r))
+        let drop = unit_smooth((194.0 - y) / 6.0)
+        if threshold.rejects(0.36 * fall * rise * drop) { return Dot {} }
+        band = rise * drop
+    }
+    let level = if frost { y - t * 4.0 } else { y }
+    let strata = fbm(noise, x / 29.0 - t * 0.43, level / 4.8)
+    let strength = unit_smooth(strata * 1.8 - 0.32) * (-d / (0.64 * r)).exp() * band
+    Dot { density: rime + 0.36 * strength, energy: 2.8 * rime + strength }
+}
+
+priv fn halo(f: AuraField, noise: [u8], dist: [u16], x: f64, y: f64, u: f64, threshold: Threshold) -> Dot {
+    let t = f.time
+    let fall = (-u / 0.6).exp()
+    if f.kind == SPARKLE { return Dot { density: 0.1 * fall, energy: fall } }
+    if f.kind == ELECTRIC { return Dot { density: 0.08 * fall, energy: fall } }
+    if f.kind == MOONLIGHT {
+        let detail = moon(dist, x, y)
+        if threshold.rejects(0.65 * detail * fall) { return Dot {} }
+        let energy = fall * detail * (1.1 + 0.2 * n(noise, x / 22.0 + t * 0.2, y / 19.0))
+        return Dot { density: 0.5 * energy, energy }
+    }
+    if f.kind == NEBULA {
+        if threshold.rejects(0.54 * fall) { return Dot {} }
+        let warp = fbm(noise, x / 26.0, y / 26.0 + t * 0.2)
+        let gas = fbm(noise, x / 16.0 + warp * 2.0 + t * 0.16, y / 14.0 - warp * 2.0)
+        let energy = fall * unit_smooth(1.9 * gas - 0.34) * 1.35
+        return Dot { density: 0.4 * energy, energy, ramp: if warp < 0.5 { 1 } else { 0 } }
+    }
+    if f.kind == VOID && u < 0.35 { return Dot { density: 0.6, energy: fall, ramp: -1 } }
+    let dx = x - f.cx
+    let dy = y - f.cy
+    let len = (dx * dx + dy * dy).sqrt()
+    if len == 0.0 { len = 1.0 }
+    if f.kind == SOLAR {
+        if threshold.rejects(0.663 * fall) { return Dot {} }
+        let corona = n(noise, 5.0 * dx / len + t * 0.2, 5.0 * dy / len)
+        let energy = fall * (1.0 + 0.44 * corona)
+        return Dot { density: 0.46 * energy, energy }
+    }
+    let fringe_fall = (-(u - 0.35) * 5.0).exp()
+    if threshold.rejects(0.55 * fringe_fall) { return Dot {} }
+    let fringe = n(noise, 8.0 * dx / len + u * 6.0 + t, 8.0 * dy / len + u * 5.0 + t)
+    let energy = unit_smooth(1.8 * fringe - 0.34) * fringe_fall
+    Dot { density: 0.55 * energy, energy }
+}
+
+priv fn contour(f: AuraField, noise: [u8], dist: [u16], x: f64, y: f64, d: f64, threshold: Threshold, grain: f64) -> Dot {
+    let u = d / f.radius
+    let t = f.time
+    if f.kind == PRISMATIC {
+        let fall = (-u / 0.6).exp()
+        if threshold.rejects(0.42 * fall) { return Dot {} }
+        let phi = d / 5.0 + 0.6 * n(noise, x / 18.0, y / 18.0) - 0.1 * t
+        let band = 0.5 + 0.5 * (std.f64.TAU * phi).cos()
+        return Dot { density: 0.42 * fall * band.pow(3.0), energy: fall, ramp: hue(phi, grain, 5) }
+    }
+    if f.kind == RAINBOW {
+        let detail = moon(dist, x, y)
+        if threshold.rejects(0.528 * detail * (1.0 - u * 0.55)) { return Dot {} }
+        let energy = detail * (1.0 - u * 0.55) * (0.95 + 0.15 * n(noise, x / 18.0, y / 18.0 + t * 0.2))
+        return Dot { density: 0.48 * energy, energy, ramp: hue(clamp_f64(u * 1.18, 0.0, 1.0) * 4.0, grain, 5) }
+    }
+    let fall = (-u / 0.45).exp()
+    if threshold.rejects(0.8 * fall) { return Dot {} }
+    let i = (x / 14.0 + 0.52 * n(noise, x / 13.0, y / 12.0)).floor().to_i32()
+    let j = (y / 14.0 + 0.5 * n(noise, x / 11.0 + 21.0, y / 15.0)).floor().to_i32()
+    let angle = (lattice(noise, i, j) * 2.999).floor().to_i32()
+    let axis = y
+    if angle != 0 { axis = 0.5 * y + (if angle == 1 { 0.866 } else { -0.866 }) * x }
+    if axis / 4.0 - (axis / 4.0).floor() >= 0.25 { return Dot {} }
+    let tone = 0.38 + 0.62 * lattice(noise, i + 27, j)
+    let energy = fall * tone
+    Dot { density: 0.8 * energy, energy: energy * (1.25 + 0.32 * (t + i.to_f64() * 3.0 + j.to_f64()).sin()) }
+}
+
+// cfg: [kind, width, height, x0, x1, y0, y1, footX, footY, growth, shakeX, shakeY,
+//       R, T, strength, bounds.minY, crown.minY, crown.maxY, crown.cx, crown.cy,
+//       crown.halfW, grid.left, grid.top, grid.width]. Bounds are inclusive, before shake;
+// x0..x1 encompasses all swayed rows. rows[y-y0] is an offset, not an absolute origin.
+// inks: four packed colors per ramp, base first, then extra ramps in auras.ts order
+// (skip the duplicate base in hues). Void uses PALETTE[6] inside its dark core.
+pub fn aura_stipple(cfg: [f64], rows: [i32], inks: [u32], noise: [u8], dist: [u16], grid: [f32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    let kind = cfg[0].to_i32()
+    let width = cfg[1].to_i32()
+    let height = cfg[2].to_i32()
+    let growth = cfg[9]
+    let dx = cfg[10].to_i32()
+    let dy = cfg[11].to_i32()
+    let strength = cfg[14]
+    let caps = [0.36f64, 0.1, 0.42, 0.42, 0.56, 0.6, 0.6, 0.08, 0.46, 0.5, 0.6, 0.58, 0.6, 0.6, 0.55, 0.5]
+    let cap = (caps[kind.to_u32()] * strength).min(0.6)
+    let f = AuraField { kind, radius: cfg[12], time: cfg[13], min_y: cfg[15], crown_top: cfg[16],
+        crown_bottom: cfg[17], cx: cfg[18], cy: cfg[19], half_width: cfg[20], left: cfg[21], top: cfg[22], width: cfg[23].to_u64() }
+    let pluming = kind == ETHEREAL || kind == SHADOW || kind == FLAME
+    let limit = if pluming { 1.5 * f.radius } else { f.radius }
+    let left = std.num.max(cfg[3].to_i32(), -dx)
+    let right = std.num.min(cfg[4].to_i32(), width - 1 - dx)
+    let y0 = cfg[5].to_i32()
+    let top = std.num.max(y0, -dy)
+    let bottom = std.num.min(cfg[6].to_i32(), height - 1 - dy)
+    if growth <= 0.0 || cap <= 0.0 || left > right || top > bottom { return count }
+    let next = count
+    for row in 0..(bottom - top + 1) {
+        let y = top + row
+        let ly = 188.0 + (y.to_f64() - cfg[8]) / growth
+        if kind == MIST && (ly < 188.0 - f.radius || ly > 194.0) { continue }
+        if kind == STORM && ly > f.min_y - 4.0 { continue }
+        if kind == AURORA && ly > f.crown_bottom { continue }
+        let origin = cfg[7] + rows[(y - y0).to_u32()].to_f64()
+        for col in 0..(right - left + 1) {
+            let x = left + col
+            let g = mark_grain(noise, x, y, AURA_SEED)
+            if g >= cap { continue }
+            let lx = 80.0 + (x.to_f64() - origin) / growth
+            let d = dist_at(dist, lx, ly)
+            if d <= 0.0 || d >= limit { continue }
+            let fade = 1.0 - smoothstep(0.68, 0.97, d / limit)
+            if fade <= 0.0 { continue }
+            // Compare against the static ceiling before sampling expensive dynamic detail.
+            let threshold = Threshold { grain: g, fade, strength }
+            let dot = if pluming {
+                plume(f, grid, lx, ly, d, threshold)
+            } else if kind == MIST || kind == FROST || kind == AURORA || kind == STORM {
+                let grain = if kind == AURORA { mark_grain(noise, x, y, 923) } else { 0.0 }
+                veil(f, noise, lx, ly, d, threshold, grain)
+            } else if kind == PRISMATIC || kind == RAINBOW || kind == CRYSTAL {
+                contour(f, noise, dist, lx, ly, d, threshold, mark_grain(noise, x, y, 923))
+            } else {
+                halo(f, noise, dist, lx, ly, d / f.radius, threshold)
+            }
+            let density = cap.min(dot.density * strength * fade)
+            if g >= density { continue }
+            let value = dot.energy * fade * (1.15 - 0.6 * g / density)
+            let step = if value > 0.9 { 0u32 } else if value > 0.56 { 1u32 } else if value > 0.26 { 2u32 } else { 3u32 }
+            let color = 0xff040404u32
+            if dot.ramp >= 0 {
+                let k = 4 * dot.ramp.to_u32() + step
+                color = if k.to_u64() < inks.len() { inks[k] } else { inks[step] }
+            }
+            next = marks_put(x + dx, y + dy, color, true, true, width.to_u32(), height.to_u32(), mut slots, mut marks, next)
+        }
+    }
+    next
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "botanical"
+    ffi: Ffi { symbols: ["bk_*"] }
+}
