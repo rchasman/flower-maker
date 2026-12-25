@@ -154,6 +154,13 @@ test("a five-stem ceramic vase wraps rear and front stems in depth order", () =>
   expect(list[0]?.bend).toBe(0);
   expect(list[6]?.bend).toBe(0);
   for (const p of list.slice(1, 6)) expect(p.footY).toBe(145);
+  const solo = expandInstances(
+    [{ id: "solo", x: 92, y: 182, traits: parsePlantTraits(cases[1], 1) }],
+    cache,
+  )[0]!;
+  const front = list.find(p => p.part === "front" && p.seed === 1)!;
+  expect(front.plate.reach).toBeGreaterThanOrEqual(solo.plate.reach * 0.88);
+  expect(front.plate.bounds.minY).toBeGreaterThanOrEqual(0);
 });
 test("wind is reversible and held plants retain their wave coordinate", () => {
   const wind = new WindState(20);

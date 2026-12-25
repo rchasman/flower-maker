@@ -378,3 +378,34 @@ test("the final snapshot removes the growth mask before the response closes", ()
     expect(current().ontogeny.size).toBe(0);
     expect(current().specMap.get(7)).toBe("name: Bloom");
   }));
+
+test("spamming the same template starts concurrent independent growths", () => {
+  let state = growthReducer([], {
+    type: "start",
+    id: "a",
+    input: { prompt: "Rose", templateName: "Rose" },
+  });
+  state = growthReducer(state, {
+    type: "start",
+    id: "b",
+    input: { prompt: "Rose", templateName: "Rose" },
+  });
+  state = growthReducer(state, {
+    type: "start",
+    id: "c",
+    input: { prompt: "Rose", templateName: "Rose" },
+  });
+  expect(
+    state.filter(g => g.state === "growing" && g.templateName === "Rose"),
+  ).toHaveLength(3);
+  state = growthReducer(state, {
+    type: "done",
+    id: "b",
+    sid: 12,
+    name: "Velvet Rose",
+    answers: [],
+  });
+  expect(
+    state.filter(g => g.state === "growing" && g.templateName === "Rose"),
+  ).toHaveLength(2);
+});

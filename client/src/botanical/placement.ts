@@ -108,7 +108,7 @@ export function expandInstances(
               ? 0
               : (i / (count - 1) - 0.5) * Math.min(74, 24 + count * 10);
         const size =
-          scale * (row ? 0.67 : 0.88) * (1 - (0.11 * Math.abs(fan)) / 37);
+          scale * (row ? 0.93 : 1) * (1 - (0.04 * Math.abs(fan)) / 37);
         output.push({
           ...common,
           ...cache.plant(plant, size, fan, true),

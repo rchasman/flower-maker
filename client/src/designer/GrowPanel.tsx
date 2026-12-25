@@ -27,11 +27,15 @@ export function GrowPanel({
 }: GrowPanelProps) {
   const [text, setText] = useState("");
   const prompt = text.trim();
-  const busy = new Set(
-    growths.flatMap(g =>
-      g.state === "growing" && g.templateName ? [g.templateName] : [],
-    ),
-  );
+  const growingCounts = new Map<string, number>();
+  for (const g of growths) {
+    if (g.state === "growing" && g.templateName) {
+      growingCounts.set(
+        g.templateName,
+        (growingCounts.get(g.templateName) ?? 0) + 1,
+      );
+    }
+  }
   function submit() {
     if (disabled || !prompt) return;
     onGrow({ prompt });
@@ -84,7 +88,7 @@ export function GrowPanel({
         <h2>Start from a known flower</h2>
         <TemplatePicker
           disabled={disabled}
-          busyTemplates={busy}
+          growingCounts={growingCounts}
           onSelect={onGrow}
         />
       </section>
