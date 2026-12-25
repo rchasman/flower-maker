@@ -4,7 +4,7 @@ import { templatesByCategory, templateArtUrl } from "../data/templates.ts";
 
 interface TemplatePickerProps {
   disabled?: boolean;
-  busyTemplates: ReadonlySet<string>;
+  growingCounts: ReadonlyMap<string, number>;
   onSelect: (input: GrowInput) => void;
 }
 
@@ -12,7 +12,7 @@ const groups = templatesByCategory();
 
 export function TemplatePicker({
   disabled,
-  busyTemplates,
+  growingCounts,
   onSelect,
 }: TemplatePickerProps) {
   const [search, setSearch] = useState("");
@@ -49,23 +49,24 @@ export function TemplatePicker({
           <h3>{group.label}</h3>
           <div className="template-grid">
             {group.templates.map(t => {
-              const busy = busyTemplates.has(t.name);
+              const count = growingCounts.get(t.name) ?? 0;
               return (
                 <button
                   type="button"
                   key={t.name}
                   className="template-tile"
-                  disabled={disabled || busy}
-                  aria-busy={busy}
+                  disabled={disabled}
+                  aria-busy={count > 0}
                   onClick={() =>
                     onSelect({ prompt: t.name, templateName: t.name })
                   }
                 >
                   <img src={templateArtUrl(t)} loading="lazy" alt="" />
                   <span>{t.name}</span>
-                  {busy && (
+                  {count > 0 && (
                     <span className="caption">
-                      <span className="growing-dot" /> Growing
+                      <span className="growing-dot" />{" "}
+                      {count === 1 ? "Growing" : `Growing (${count})`}
                     </span>
                   )}
                 </button>
