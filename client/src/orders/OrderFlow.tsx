@@ -1,141 +1,70 @@
 import { useState } from "react";
+import { arrangementLevelKey } from "../data/arrangementLevels.ts";
+import { parseSpec } from "../lib/utils.ts";
 import type { FlowerSession } from "../spacetime/types.ts";
 
 interface OrderFlowProps {
-  session: FlowerSession | null;
+  session: FlowerSession;
+  specYaml?: string;
   onOrder?: (payload: unknown) => void;
 }
 
-export function OrderFlow({ session, onOrder }: OrderFlowProps) {
-  const [orderPayload, setOrderPayload] = useState<Record<
-    string,
-    unknown
-  > | null>(null);
-  const [isOrdering, setIsOrdering] = useState(false);
+export function OrderFlow({ session, specYaml, onOrder }: OrderFlowProps) {
+  const [payload, setPayload] = useState<unknown>();
+  const [ordering, setOrdering] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  if (!session) {
-    return (
-      <div
-        style={{
-          color: "var(--text-quaternary)",
-          fontSize: "var(--font-size-sm)",
-        }}
-      >
-        Select a flower to place an order.
-      </div>
-    );
-  }
-
-  const handleOrder = async () => {
-    setIsOrdering(true);
+  async function order() {
+    setOrdering(true);
+    setFailed(false);
+    setPayload(undefined);
     try {
       const res = await fetch("/api/flower/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           session_id: Number(session.id),
-          spec: {},
-          arrangement_level: levelName(Number(session.arrangementLevel)),
+          spec: parseSpec(specYaml) ?? {},
+          arrangement_level: arrangementLevelKey(
+            Number(session.arrangementLevel),
+          ),
           flower_count: Number(session.flowerCount),
           generation: Number(session.generation),
           prompt: session.prompt,
         }),
       });
-      const payload = (await res.json()) as Record<string, unknown>;
-      setOrderPayload(payload);
-      onOrder?.(payload);
-    } catch (err) {
-      console.error("Order failed:", err);
+      if (!res.ok) throw new Error(`Order failed (${res.status})`);
+      const result: unknown = await res.json();
+      setPayload(result);
+      onOrder?.(result);
+    } catch {
+      setFailed(true);
     } finally {
-      setIsOrdering(false);
+      setOrdering(false);
     }
-  };
+  }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-      {/* Session info */}
-      <div
-        className="panel"
-        data-label="Session"
-        style={{ padding: "1rem 1ch 0.75rem" }}
-      >
-        <div
-          style={{
-            color: "var(--text-secondary)",
-            marginBottom: "0.5rem",
-            fontSize: "var(--font-size-sm)",
-          }}
-        >
-          {session.prompt}
-        </div>
-        <div
-          style={{
-            display: "flex",
-            gap: "1.5ch",
-            fontSize: "var(--font-size-xs)",
-            color: "var(--text-tertiary)",
-          }}
-        >
-          <span>lvl: {levelName(Number(session.arrangementLevel))}</span>
-          <span>{Number(session.flowerCount)} flowers</span>
-          <span>gen {Number(session.generation)}</span>
-        </div>
-      </div>
-
-      {/* Order button */}
+    <div className="order-flow">
       <button
-        onClick={handleOrder}
-        disabled={isOrdering}
-        className="btn btn-primary"
-        style={{ width: "100%", padding: "0.5rem" }}
+        type="button"
+        className="btn btn--primary"
+        onClick={order}
+        disabled={ordering}
       >
-        {isOrdering ? (
-          <span>
-            PLACING ORDER
-            <span className="generating" />
-          </span>
-        ) : (
-          "PLACE ORDER →"
-        )}
+        {ordering ? "Ordering…" : "Order this flower"}
       </button>
-
-      {/* JSON payload preview */}
-      {orderPayload && (
-        <div
-          className="panel"
-          data-label="Order payload"
-          style={{ padding: "1rem 0 0" }}
-        >
-          <pre
-            style={{
-              padding: "0.5rem 1ch",
-              margin: 0,
-              fontSize: "var(--font-size-xs)",
-              lineHeight: 1.6,
-              color: "var(--text-secondary)",
-              overflow: "auto",
-              maxHeight: "300px",
-            }}
-          >
-            {JSON.stringify(orderPayload, null, 2)}
-          </pre>
-        </div>
+      {failed && (
+        <p className="error-note" role="alert">
+          Could not place the order. Please try again.
+        </p>
+      )}
+      {payload !== undefined && (
+        <details className="order-details">
+          <summary>Order details</summary>
+          <pre className="mono">{JSON.stringify(payload, null, 2)}</pre>
+        </details>
       )}
     </div>
-  );
-}
-
-function levelName(level: number): string {
-  return (
-    [
-      "",
-      "stem",
-      "group",
-      "bunch",
-      "arrangement",
-      "bouquet",
-      "centerpiece",
-      "installation",
-    ][level] ?? "unknown"
   );
 }

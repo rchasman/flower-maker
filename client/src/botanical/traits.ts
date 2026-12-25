@@ -1,0 +1,485 @@
+import { isRecord, parseSpec } from "../lib/utils.ts";
+import {
+  isVariant,
+  LIFE_STAGES,
+  LEAF_SHAPES,
+  LEAF_ARRANGEMENTS,
+  PETAL_SHAPES,
+  FUSION_KINDS,
+  STEM_STYLES,
+  VARIEGATION_KINDS,
+  SERRATIONS,
+  BRANCH_PATTERNS,
+  EDGE_STYLES,
+  FLOWER_FAMILIES,
+  PETAL_ARRANGEMENTS,
+  INFLORESCENCE_KINDS,
+  type LifeStage,
+  type PetalShape,
+} from "../data/flower-enums.ts";
+import { blades, orders, patterns, formFor, type Form } from "./traitTables.ts";
+import {
+  inkRamp,
+  foliageRamp,
+  oklch,
+  PALETTE,
+  unpackRgb,
+  type RGB,
+} from "./inks.ts";
+
+export interface Layer {
+  shape: PetalShape;
+  count: number;
+  width: number;
+  length: number;
+  angle: number;
+  curl: number;
+  edge: string;
+  curvature: number;
+}
+export interface PlantTraits {
+  seed: number;
+  stem: {
+    height: number;
+    width: number;
+    curve: number;
+    style: string;
+    thorns: number;
+    branches: string;
+  };
+  leaves: {
+    form: number;
+    order: number;
+    count: number;
+    size: number;
+    droop: number;
+    serration: string;
+    variegation: string;
+  };
+  inflorescence: {
+    kind: string;
+    heads: number;
+    spread: number;
+    grass: boolean;
+    compound: boolean;
+  };
+  head: {
+    form: Form;
+    fusion: string;
+    radius: number;
+    tilt: number;
+    droop: number;
+    layers: Layer[];
+    center: number;
+  };
+  pattern: { kind: number; scale: number; density: number };
+  bloom: number;
+  wilt: number;
+  stage: LifeStage;
+  buds: { position: number; side: number; size: number; openness: number }[];
+  ramps: Uint32Array;
+  palePetal: boolean;
+  darkPetal: boolean;
+  twoTonePetal: boolean;
+  windResponse: number;
+  ambience: {
+    aura: string;
+    particles: string[];
+    glow: number;
+    nectary: number;
+  };
+}
+type Fields = Record<string, unknown>;
+const obj = (x: unknown): Fields => (isRecord(x) ? x : {});
+const rows = (x: unknown): Fields[] =>
+  Array.isArray(x) ? x.filter(isRecord) : [];
+const num = (x: unknown, fallback: number, min = 0, max = 1) =>
+  typeof x === "number" && Number.isFinite(x)
+    ? Math.max(min, Math.min(max, x))
+    : fallback;
+const text = (x: unknown) => (typeof x === "string" ? x : "");
+const kinds = [
+  ...INFLORESCENCE_KINDS,
+  "Capitulum",
+  "CompoundUmbel",
+  "Globose",
+  "Cyme",
+];
+const variants: Record<string, readonly string[]> = {
+  family: [...FLOWER_FAMILIES, "Poaceae"],
+  stage: LIFE_STAGES,
+  shape: [...LEAF_SHAPES, ...PETAL_SHAPES],
+  arrangement: [
+    ...PETAL_ARRANGEMENTS,
+    ...LEAF_ARRANGEMENTS,
+    "Hooded",
+    "Bilabiate",
+  ],
+  style: STEM_STYLES,
+  branching: BRANCH_PATTERNS,
+  serration: SERRATIONS,
+  edge_style: EDGE_STYLES,
+  kind: [
+    ...kinds,
+    ...FUSION_KINDS,
+    ...VARIEGATION_KINDS,
+    ...Object.keys(patterns),
+  ],
+};
+function color(value: unknown): RGB | undefined {
+  const { r, g, b } = obj(value);
+  if (
+    typeof r !== "number" ||
+    typeof g !== "number" ||
+    typeof b !== "number" ||
+    ![r, g, b].every(Number.isFinite)
+  )
+    return;
+  const factor = Math.max(r, g, b) <= 1 ? 255 : 1;
+  const byte = (n: number) =>
+    Math.round(Math.min(255, Math.max(0, n * factor)));
+  return { r: byte(r), g: byte(g), b: byte(b) };
+}
+// Keep source fields separate from derived traits. Recomputing from an already
+// load-adjusted stem would thicken the neck on every streaming update.
+const snapshots = new WeakMap<PlantTraits, Fields>();
+function merge(old: unknown, next: unknown, key = "", depth = 0): unknown {
+  if (depth > 16 || next == null) return old;
+  if (Array.isArray(next)) {
+    const prior: unknown[] = Array.isArray(old) ? old : [];
+    const result = next.length ? prior.slice() : [];
+    next.forEach((v, i) => {
+      result[i] = merge(prior[i], v, "", depth + 1);
+    });
+    return result;
+  }
+  if (isRecord(next)) {
+    if (("r" in next || "g" in next || "b" in next) && !color(next)) return old;
+    const fields = { ...obj(old) };
+    for (const [name, value] of Object.entries(next))
+      if (name !== "__proto__")
+        fields[name] = merge(fields[name], value, name, depth + 1);
+    return fields;
+  }
+  if (
+    old !== undefined &&
+    (typeof old !== typeof next ||
+      (typeof next === "string" &&
+        Object.hasOwn(variants, key) &&
+        !variants[key]!.includes(next)))
+  )
+    return old;
+  return next;
+}
+function stops(value: unknown) {
+  return rows(obj(value).stops)
+    .map(s => color(s.color))
+    .filter(c => c !== undefined);
+}
+export function parsePlantTraits(
+  yamlStr: string | undefined,
+  seed: number,
+  previous?: PlantTraits,
+): PlantTraits {
+  const raw = parseSpec(yamlStr);
+  if (previous && (!raw || Array.isArray(raw))) return previous;
+  const spec = obj(merge(previous && snapshots.get(previous), raw));
+  const petals = obj(spec.petals),
+    family = obj(spec.taxonomy).family,
+    structure = obj(spec.structure),
+    stem = obj(structure.stem),
+    foliage = obj(spec.foliage),
+    info = obj(spec.inflorescence);
+  const repro = obj(spec.reproductive),
+    stamens = rows(repro.stamens),
+    orn = obj(spec.ornamentation);
+  const leaves = rows(foliage.leaves),
+    leaf = leaves[0] ?? {},
+    variegation = obj(leaf.variegation);
+  const layers = rows(petals.layers);
+  if (!layers.length) layers.push({});
+  const outer = layers[0]!,
+    pattern = obj(outer.pattern),
+    fusion = obj(outer.fusion).kind;
+  const parsed: Layer[] = layers
+    .slice(0, 10)
+    .map((l, i) => ({
+      count: Math.round(num(l.count, 7, 1, 96)),
+      shape: isVariant(PETAL_SHAPES, l.shape) ? l.shape : "Ovate",
+      width: num(l.width, 1, 0.1, 3),
+      length: num(l.length, 1 - i * 0.06, 0.1, 5),
+      angle: (num(l.angular_offset, i * 137.5, -3600, 3600) * Math.PI) / 180,
+      curl: num(l.curl, 0.08),
+      curvature: num(l.curvature, 0, -1, 1),
+      edge: text(l.edge_style),
+    }))
+    .sort((a, b) => a.length - b.length);
+  const largest = parsed.at(-1)!;
+  const fused = isVariant(FUSION_KINDS, fusion) ? fusion : "Free";
+  const form = formFor(
+    family,
+    outer.arrangement,
+    largest.shape,
+    largest.count,
+    fused,
+  );
+  const kind = isVariant(kinds, info.kind) ? info.kind : "Solitary";
+  const single = kind === "Solitary" || kind === "Capitulum";
+  const heads = single ? 1 : Math.round(num(info.head_count, 11, 2, 48));
+  let radiusScale = 9;
+  if (single) radiusScale = 16;
+  else if (form === "orchid") radiusScale = 17;
+  const radius = (single ? 18 : 4) + num(info.head_scale, 0.55) * radiusScale;
+  const load = Math.min(1, (radius * Math.sqrt(heads)) / 32);
+  const stage = isVariant(LIFE_STAGES, petals.stage) ? petals.stage : "Bloom";
+  const wilt = Math.max(
+    stage === "Fading" ? 0.55 : 0,
+    num(petals.wilt_progress, 0),
+  );
+  const gradient = stops(outer.color);
+  const tip = gradient.at(-1) ?? color(outer.color) ?? unpackRgb(PALETTE[21]!);
+  const base =
+    (layers.length > 1 ? stops(layers.at(-1)?.color).at(-1) : undefined) ??
+    gradient[0] ??
+    tip;
+  const green = unpackRgb(PALETTE[9]!),
+    gold = unpackRgb(PALETTE[13]!);
+  const ramps = new Uint32Array(32);
+  const colors = [
+    stops(leaf.color).at(-1) ?? green,
+    color(stem.color) ?? green,
+    tip,
+    base,
+    color(pattern.color) ?? gold,
+    color(stamens[0]?.anther_color) ?? gold,
+    color(obj(repro.pistil).color) ?? unpackRgb(PALETTE[14]!),
+    color(variegation.color) ??
+      color(rows(structure.sepals)[0]?.color) ??
+      green,
+  ];
+  colors.forEach((c, i) =>
+    ramps.set(i < 2 ? foliageRamp(c) : inkRamp(c), 4 * i),
+  );
+  const L = oklch(tip).l;
+  const style = text(stem.style) || "Straight";
+  const wind: Record<string, number> = {
+    Rigid: 0.15,
+    Gentle: 0.8,
+    Dramatic: 1.45,
+    Dancing: 1.55,
+    Swirling: 1.6,
+    Trembling: 1.85,
+  };
+  let leafForm = 1;
+  if (family === "Iridaceae") leafForm = 10;
+  else if (isVariant(LEAF_SHAPES, leaf.shape)) leafForm = blades[leaf.shape];
+  let bloom: number;
+  if (stage === "Bud") bloom = 0;
+  else if (stage === "SeedHead") bloom = 1;
+  else
+    bloom = Math.min(
+      stage === "Opening" ? 0.62 : 1,
+      num(petals.bloom_progress, 1),
+    );
+  let defaultWind = 1;
+  if (style === "Woody") defaultWind = 0.6;
+  else if (family === "Poaceae") defaultWind = 1.7;
+  const result: PlantTraits = {
+    seed: seed >>> 0,
+    stem: {
+      height: 72 + num(stem.height, 0.55) * 58,
+      width: 0.63 + num(stem.thickness, 0.3) * 1.65 + load * 0.58,
+      curve: num(stem.curvature, 0.16),
+      style,
+      thorns: num(obj(stem.thorns).density, 0),
+      branches: text(stem.branching) || "None",
+    },
+    leaves: {
+      form: leafForm,
+      order: isVariant(LEAF_ARRANGEMENTS, leaf.arrangement)
+        ? orders[leaf.arrangement]
+        : 0,
+      count: Array.isArray(foliage.leaves) ? Math.min(16, leaves.length) : 7,
+      size: 24 + 34 * num(leaf.size, 0.55),
+      droop: num(leaf.droop, 0.12),
+      serration: text(leaf.serration) || "None",
+      variegation: text(variegation.kind) || "None",
+    },
+    inflorescence: {
+      kind,
+      heads,
+      spread: num(info.spread, 0.65),
+      grass: family === "Poaceae",
+      compound:
+        kind === "CompoundUmbel" ||
+        family === "Apiaceae" ||
+        info.compound === true,
+    },
+    head: {
+      form,
+      fusion: fused,
+      radius,
+      tilt: 0.09 + load * 0.18 + wilt * 0.47,
+      droop: num(outer.droop, 0.14) + wilt * 0.45,
+      layers: parsed,
+      center: Math.min(64, stamens.length || 5),
+    },
+    pattern: {
+      kind: patterns[text(pattern.kind)] ?? 1,
+      scale: num(pattern.scale, 0.5),
+      density: num(pattern.density, 0.5),
+    },
+    stage,
+    bloom,
+    wilt,
+    buds: rows(structure.buds)
+      .slice(0, 16)
+      .map(b => ({
+        position: num(b.position, 0.65),
+        side: b.side === "Left" ? -1 : 1,
+        size: 3 + 6 * num(b.size, 0.4),
+        openness: num(b.openness, 0),
+      })),
+    ramps,
+    palePetal: L > 0.86,
+    darkPetal: L < 0.42,
+    twoTonePetal:
+      Math.hypot(tip.r - base.r, tip.g - base.g, tip.b - base.b) > 32,
+    windResponse: wind[text(spec.wind_response)] ?? defaultWind,
+    ambience: {
+      aura: text(obj(spec.aura).kind),
+      particles: rows(orn.particles).map(p => text(p.kind)),
+      glow: Math.max(
+        num(obj(orn.glow).intensity, 0),
+        num(obj(orn.bioluminescence).intensity, 0),
+      ),
+      nectary: Math.max(
+        num(obj(obj(repro.nectary).glow).intensity, 0),
+        num(obj(obj(repro.pistil).glow).intensity, 0),
+      ),
+    },
+  };
+  snapshots.set(result, spec);
+  return result;
+}
+export function traitsCacheKey(
+  traits: PlantTraits,
+  depthScale: number,
+  fanLean: number,
+  suppressBasal: boolean,
+) {
+  const {
+    seed,
+    stem,
+    leaves,
+    inflorescence,
+    head,
+    pattern,
+    bloom,
+    wilt,
+    stage,
+    buds,
+    ramps,
+    palePetal,
+    darkPetal,
+    twoTonePetal,
+    ambience,
+  } = traits;
+  // Wind and airborne marks are frame inputs, never part of the engraving.
+  return JSON.stringify(
+    [
+      seed,
+      stem,
+      leaves,
+      inflorescence,
+      head,
+      pattern,
+      bloom,
+      wilt,
+      stage,
+      buds,
+      ramps,
+      palePetal,
+      darkPetal,
+      twoTonePetal,
+      ambience.glow,
+      ambience.nectary,
+      depthScale,
+      fanLean,
+      suppressBasal,
+    ],
+    (_, v: unknown) => (typeof v === "number" ? Math.round(v * 256) / 256 : v),
+  );
+}
+export function genomeToTraits(g: Uint8Array, seed: number) {
+  if (g.length !== 16) throw new RangeError("Expected a 16-byte genome");
+  const t = parsePlantTraits(undefined, seed),
+    kind = g[5]!,
+    form = g[7]!,
+    pigment = g[11]!;
+  const cm =
+    [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220][g[14]!] ??
+    52;
+  t.stem.height =
+    66 +
+    (Math.log(cm / 3) / Math.log(220 / 3)) *
+      (kind <= 1 || kind === 9 ? 26 : 39);
+  t.stem.curve = 0;
+  let heads = 11;
+  if (kind <= 1) heads = 1;
+  else if (form === 5) heads = 3;
+  else if (kind === 6) heads = 12;
+  t.inflorescence = {
+    kind:
+      [
+        "Solitary",
+        "Capitulum",
+        "Umbel",
+        "CompoundUmbel",
+        "Raceme",
+        "Spike",
+        "Panicle",
+        "Cyme",
+        "Corymb",
+        "Globose",
+        "Spray",
+      ][kind] ?? "Spray",
+    heads,
+    spread: 1,
+    grass: form === 12,
+    compound: kind === 3,
+  };
+  t.leaves = {
+    ...t.leaves,
+    form: g[10]!,
+    order: g[9]!,
+    size: 44,
+    droop: 0,
+    count: g[9]! >= 2 ? 10 : 7,
+  };
+  if (form === 5) t.head.form = "orchid";
+  else if (form === 3) t.head.form = "pea";
+  else if (form === 8) t.head.form = "ray";
+  else if (form === 11) t.head.form = "iris";
+  else if (form === 6 || form === 7) t.head.form = "fused";
+  else if (form === 10 || form === 4) t.head.form = "hood";
+  else t.head.form = "whorl";
+  if (kind <= 1) t.head.radius = 28;
+  else if (form === 5) t.head.radius = 16;
+  else if (form === 3) t.head.radius = 9;
+  else t.head.radius = 6.8;
+  t.head.tilt = t.head.droop = 0;
+  t.head.layers[0]!.count = form === 8 ? 21 + (g[4]! % 5) : 3 + (g[6]! % 4);
+  t.head.layers[0]!.shape = form === 8 ? "Ligulate" : "Ovate";
+  t.head.fusion = form === 7 ? "Trumpet" : "Bell";
+  t.head.center =
+    [5, 1, 18, 16, 6, 10, 6, 4, 15, 3, 3, 10, 5, 5, 2, 5][g[8]!] ?? 5;
+  t.pattern.kind = g[12]!;
+  t.palePetal = pigment === 1;
+  t.twoTonePetal = t.darkPetal = false;
+  const index = [8, 12, 12, 16, 20, 24, 16, 28][pigment] ?? 8;
+  [8, 8, index, index, 24, 12, 12, 20].forEach((start, i) =>
+    t.ramps.set(PALETTE.subarray(start, start + 4), 4 * i),
+  );
+  return t;
+}

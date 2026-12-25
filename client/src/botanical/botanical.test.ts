@@ -1,0 +1,274 @@
+import { generateSoilBed } from "./bed.ts";
+import { expect, test } from "bun:test";
+import { NOISE } from "./noise.ts";
+import { foliageRamp, inkRamp, packRgba, unpackRgb, oklch } from "./inks.ts";
+import { parsePlantTraits, traitsCacheKey } from "./traits.ts";
+import { bakePlant, ROOT_X, ROOT_Y, TILE_W, TILE_H } from "./bake.ts";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { PlateCache } from "./plates.ts";
+import { expandInstances, pickInstance, texelAt } from "./placement.ts";
+import { composeFrame } from "./canvasPress.ts";
+import { PALETTE, SOIL_INKS } from "./inks.ts";
+import { windBend, swayOffset, WindState } from "./wind.ts";
+import { buildMarks } from "./marks.ts";
+import { grainAt } from "./noise.ts";
+
+test("blue noise balances every threshold and suppresses low frequencies", () => {
+  expect(NOISE.length).toBe(4096);
+  const histogram = new Uint16Array(256);
+  for (const byte of NOISE) histogram[byte]!++;
+  expect(histogram.every(n => n === 16)).toBeTrue();
+  for (let u = 0; u <= 3; u++)
+    for (let v = -3; v <= 3; v++) {
+      let real = 0,
+        imaginary = 0;
+      NOISE.forEach((value, i) => {
+        const angle = (Math.PI / 32) * (u * (i % 64) + v * (i >> 6));
+        real += (value - 127.5) * Math.cos(angle);
+        imaginary += (value - 127.5) * Math.sin(angle);
+      });
+      expect(Math.hypot(real, imaginary) / NOISE.length).toBeLessThan(0.5);
+    }
+});
+
+test("inks keep their anchor and lift black velvet off obsidian", () => {
+  expect(packRgba(1, 2, 3)).toBe(0xff030201);
+  for (const [r, g, b, anchor] of [
+    [255, 255, 255, 0],
+    [0, 235, 216, 1],
+    [255, 228, 50, 0],
+  ]) {
+    const ramp = inkRamp({ r: r!, g: g!, b: b! });
+    expect(ramp[anchor!]).toBe(packRgba(r!, g!, b!));
+  }
+  const black = inkRamp({ r: 8, g: 2, b: 10 });
+  expect(oklch(unpackRgb(black[2]!)).l).toBeCloseTo(0.22, 1);
+  const green = { r: 45, g: 137, b: 52 };
+  expect(foliageRamp(green)).not.toEqual(inkRamp(green));
+  const crimson = { r: 215, g: 36, b: 50 };
+  expect(foliageRamp(crimson)).toEqual(inkRamp(crimson));
+});
+
+test("streamed fragments retain nested traits until replacements arrive", () => {
+  const original = parsePlantTraits(
+    "petals: {layers: [{count: 17, color: {stops: [{color: {r: 1, g: 0, b: 0}}]}}]}",
+    42,
+  );
+  expect(original.head.layers[0]?.count).toBe(17);
+  expect(parsePlantTraits("petals: [", 42, original)).toBe(original);
+  const next = parsePlantTraits(
+    "petals: {layers: [{color: {stops: [{color: {r: 0}}]}}]}",
+    42,
+    original,
+  );
+  expect(traitsCacheKey(next, 1, 0, false)).toBe(
+    traitsCacheKey(original, 1, 0, false),
+  );
+});
+
+const path = `${import.meta.dir}/../../.harness/specs`;
+const specs = (existsSync(path) ? readdirSync(path) : [])
+  .filter(name => name.endsWith(".yaml"))
+  .sort()
+  .map(name => readFileSync(`${path}/${name}`, "utf8"));
+const cases = [
+  ...specs,
+  "taxonomy: {family: Orchidaceae}\npetals: {layers: [{color: {r: 0, g: 1, b: 0.9}}]}",
+  "taxonomy: {family: Rosaceae}\npetals: {layers: [{color: {r: 0.05, g: 0, b: 0.03}}]}",
+  "taxonomy: {family: Asteraceae}\npetals: {layers: [{count: 22, color: {r: 1, g: 1, b: 1}}]}",
+  "taxonomy: {family: Asteraceae}\npetals: {layers: [{count: 34, color: {r: 1, g: 0.8, b: 0}}]}",
+  "inflorescence: {kind: Spike, head_count: 22}\nstructure: {stem: {height: 1}}",
+  "inflorescence: {kind: Umbel, compound: true}",
+  "petals: {layers: [{fusion: {kind: Bell}}]}",
+];
+test("real and synthetic plates have a connected stem and clean margins", () => {
+  if (existsSync(path)) expect(specs.length).toBe(6);
+  for (const yaml of cases) {
+    const plate = bakePlant(parsePlantTraits(yaml, 365), { scale: 1.06 });
+    const { texels, bounds } = plate;
+    expect(plate.ramps.length).toBe(32);
+    expect(
+      bounds.minX > 0 &&
+        bounds.minY > 0 &&
+        bounds.maxX < TILE_W - 1 &&
+        bounds.maxY < TILE_H - 1,
+    ).toBeTrue();
+    expect(
+      texels.every(
+        v =>
+          !v ||
+          (((v >> 8) & 15) < 8 &&
+            ((v >> 12) & 15) > 0 &&
+            ((v >> 12) & 15) <= 6),
+      ),
+    ).toBeTrue();
+    const root = ROOT_X + ROOT_Y * TILE_W;
+    expect(texels[root]).toBeTruthy();
+    const seen = new Set([root]);
+    for (const q of seen)
+      for (let j = -1; j <= 1; j++)
+        for (let i = -1; i <= 1; i++) {
+          const p = q + i + TILE_W * j;
+          if (texels[p]) seen.add(p);
+        }
+    expect(seen.size).toBeGreaterThan(250);
+    expect([...seen].some(p => ((texels[p]! >> 12) & 15) === 4)).toBeTrue();
+  }
+});
+
+test("a five-stem ceramic vase wraps rear and front stems in depth order", () => {
+  const traits = parsePlantTraits(cases[0], 78),
+    cache = new PlateCache();
+  const list = expandInstances(
+    [
+      {
+        id: "a",
+        x: 92,
+        y: 182,
+        traits,
+        bend: 8,
+        constituents: cases.slice(0, 5).map((s, i) => parsePlantTraits(s, i)),
+        adornment: {
+          container: {
+            type: "vase",
+            material: "ceramic",
+            color: { r: 0.4, g: 0.7, b: 1 },
+          },
+          accent: { type: "bow", color: { r: 1, g: 0.3, b: 0.1 } },
+          mood: "bright",
+        },
+      },
+    ],
+    cache,
+  );
+  expect(list.map(i => i.part)).toEqual([
+    "back",
+    "rear",
+    "rear",
+    "rear",
+    "front",
+    "front",
+    "vessel",
+  ]);
+  expect(list[0]?.bend).toBe(0);
+  expect(list[6]?.bend).toBe(0);
+  for (const p of list.slice(1, 6)) expect(p.footY).toBe(145);
+});
+test("wind is reversible and held plants retain their wave coordinate", () => {
+  const wind = new WindState(20);
+  wind.update(160, 0.5, 0.03, true, 1);
+  expect(wind.windX).toBe(20);
+  expect(wind.update(160, 0.6, 0.03, false, 1, 1, true)).toBe(0);
+  expect(wind.windX).toBeGreaterThan(20);
+  const offsets = [1, 4].map(time =>
+    swayOffset(windBend(time, 100, 1), 100, 88),
+  );
+  expect(offsets[0]).not.toBe(offsets[1]);
+  for (const shift of offsets) {
+    const screenX = 108 + shift,
+      q = texelAt(screenX - 100 - shift, -88, 0.8);
+    expect(q).toEqual({ qx: 90, qy: 78 });
+    expect(grainAt(q.qx, q.qy, 77)).toBe(grainAt(90, 78, 77));
+  }
+});
+test("all visible pixels match picking after shear, shake, growth and dissolve", () => {
+  const view = { width: 210, height: 192 },
+    count = view.width * view.height,
+    cache = new PlateCache();
+  const instances = expandInstances(
+    [0, 1].map(i => ({
+      id: String(i),
+      x: 98 + i * 10,
+      y: 174 + i * 6,
+      traits: parsePlantTraits(cases[i], i + 55),
+      growth: 0.83,
+      bend: 8.4,
+      alpha: 0.87,
+    })),
+    cache,
+  );
+  const marks = buildMarks(view, instances, { selectedId: "0", targetId: "1" });
+  const out = new Uint32Array(count),
+    vis = new Uint32Array(count);
+  const palette = new Set([
+    ...SOIL_INKS,
+    ...cache.plates.flatMap(p => Array.from(p.ramps)),
+    ...marks.map(m => m.color),
+  ]);
+  expect(new Set(marks.map(m => m.index)).size).toBe(marks.length);
+  composeFrame(
+    out,
+    vis,
+    view,
+    new Uint32Array(count).fill(PALETTE[0]!),
+    cache.plates,
+    { instances, marks, shakeX: 3, shakeY: -2 },
+  );
+  expect(vis.some(v => v === 1)).toBeTrue();
+  expect(vis.some(v => v === 2)).toBeTrue();
+  expect(out.every(c => palette.has(c))).toBeTrue();
+  expect(
+    vis.every(
+      (v, i) =>
+        pickInstance(instances, i % view.width, i / view.width, 3, -2, 0) ===
+        (instances[v - 1] ?? null),
+    ),
+  ).toBeTrue();
+});
+
+test("streamed changes take a fresh slot, while LRU eviction preserves hot plates", () => {
+  const cache = new PlateCache(),
+    data = parsePlantTraits(cases[0], 983);
+  const first = cache.plant(data),
+    second = cache.plant({ ...data, bloom: 0.5 });
+  expect(first.tile).not.toBe(second.tile);
+  expect(cache.plates[first.tile]).toBe(first.plate);
+  for (let i = 0; i < 254; i++) cache.get(String(i), () => first.plate);
+  expect(cache.plant(data)).toBe(first);
+  expect(cache.get("replacement", () => first.plate).tile).toBe(second.tile);
+  expect(cache.plates).toHaveLength(256);
+});
+test("scaled vessel attachment stays at the mouth on cache hits", () => {
+  const cache = new PlateCache(),
+    traits = parsePlantTraits(cases[0], 45);
+  const item = {
+    id: "tie",
+    x: 20,
+    y: 80,
+    traits,
+    scale: 0.865,
+    constituents: [traits, traits],
+  };
+  for (let i = 0; i < 2; i++)
+    expect(expandInstances([item], cache)[1]?.footY).toBe(70);
+});
+
+test("engraving and blue noise stay fixed to the same material through a gust", () => {
+  const cache = new PlateCache(),
+    traits = parsePlantTraits(cases[0], 751);
+  const view = { width: 220, height: 210 },
+    ground = new Uint32Array(220 * 210).fill(PALETTE[0]!);
+  const frames = [1, 4].map(time => {
+    const instances = expandInstances(
+      [{ id: "flower", x: 110, y: 195, traits, bend: windBend(time, 110, 2) }],
+      cache,
+    );
+    const pixels = new Uint32Array(ground.length),
+      visible = new Uint32Array(ground.length);
+    composeFrame(pixels, visible, view, ground, cache.plates, { instances });
+    const samples = [];
+    for (let i = 0; i < visible.length; i++)
+      if (visible[i]) samples.push(pixels[i]);
+    return { samples, first: visible.indexOf(1) };
+  });
+  expect(frames[0]!.first).not.toBe(frames[1]!.first);
+  expect(frames[0]!.samples).toEqual(frames[1]!.samples);
+});
+
+test("soft green blades and soil fade out above the planting horizon", () => {
+  const bed = generateSoilBed(320, 160, 0.4);
+  expect(bed.slice(0, 320 * 34).every(c => c === PALETTE[0])).toBeTrue();
+  expect(bed.includes(PALETTE[11]!)).toBeTrue();
+  expect(bed.includes(SOIL_INKS[3]!)).toBeTrue();
+  expect(bed).toEqual(generateSoilBed(320, 160, 0.4));
+});

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useSession } from "../session/SessionProvider.tsx";
-import { run, getNestedValue, isRecord, parseSpec } from "../lib/utils.ts";
+import type { DbConnection } from "../spacetime/types.ts";
+import { getNestedValue, isRecord, parseSpec } from "../lib/utils.ts";
 import {
   AURA_KINDS,
   BIO_PATTERNS,
@@ -25,16 +25,10 @@ import {
   VARIEGATION_KINDS,
 } from "../data/flower-enums.ts";
 
-interface ConstituentInfo {
-  index: number;
-  spec: string;
-  forkedFrom: string;
-}
-
 interface PartEditorProps {
+  conn: DbConnection | null;
   sessionId: number;
   spec: string;
-  constituents?: ConstituentInfo[];
 }
 
 // ── Field schema ───────────────────────────────────────────────────────────
@@ -61,7 +55,6 @@ type FieldDef = NumberField | SelectField | BooleanField | ColorField;
 type TaxonomySection = {
   key: string;
   label: string;
-  accent: string;
   fields: FieldDef[];
 };
 
@@ -95,8 +88,7 @@ const BOOLEAN_OPTIONS: readonly string[] = ["true", "false"];
 const TAXONOMY: TaxonomySection[] = [
   {
     key: "petals",
-    label: "PETALS",
-    accent: "var(--accent)",
+    label: "Petals",
     fields: [
       pick("petals.layers.0.shape", "shape", PETAL_SHAPES),
       pick("petals.layers.0.arrangement", "arrangement", PETAL_ARRANGEMENTS),
@@ -121,8 +113,7 @@ const TAXONOMY: TaxonomySection[] = [
   },
   {
     key: "structure",
-    label: "STRUCTURE",
-    accent: "var(--positive)",
+    label: "Structure",
     fields: [
       num("structure.stem.height", "stem height", 0, 3, 0.05),
       num("structure.stem.thickness", "stem width", 0, 1, 0.02),
@@ -146,8 +137,7 @@ const TAXONOMY: TaxonomySection[] = [
   },
   {
     key: "reproductive",
-    label: "REPRODUCTIVE",
-    accent: "var(--text-tertiary)",
+    label: "Reproductive",
     fields: [
       num("reproductive.stamens.0.height", "stamen height", 0, 2, 0.05),
       num("reproductive.pistil.height", "pistil height", 0, 2, 0.05),
@@ -160,8 +150,7 @@ const TAXONOMY: TaxonomySection[] = [
   },
   {
     key: "foliage",
-    label: "FOLIAGE",
-    accent: "var(--positive)",
+    label: "Foliage",
     fields: [
       pick("foliage.leaves.0.shape", "leaf shape", LEAF_SHAPES),
       pick("foliage.leaves.0.serration", "serration", SERRATIONS),
@@ -171,7 +160,7 @@ const TAXONOMY: TaxonomySection[] = [
         "variegation",
         VARIEGATION_KINDS,
       ),
-      color("foliage.leaves.0.variegation.color", "varieg. color"),
+      color("foliage.leaves.0.variegation.color", "variegation color"),
       flag("foliage.bracts.0.showy", "showy bract"),
       unit("foliage.bracts.0.size", "bract size"),
       pick("foliage.bracts.0.shape", "bract shape", LEAF_SHAPES),
@@ -179,8 +168,7 @@ const TAXONOMY: TaxonomySection[] = [
   },
   {
     key: "effects",
-    label: "EFFECTS",
-    accent: "var(--accent)",
+    label: "Effects",
     fields: [
       pick("aura.kind", "aura", AURA_KINDS),
       unit("aura.opacity", "aura opacity"),
@@ -198,14 +186,17 @@ const TAXONOMY: TaxonomySection[] = [
       ),
       unit("ornamentation.iridescence.intensity", "iridescence"),
       num("ornamentation.iridescence.hue_shift_range", "hue shift", 0, 180, 5),
-      pick("ornamentation.bioluminescence.pattern", "biolum.", BIO_PATTERNS),
-      unit("ornamentation.bioluminescence.intensity", "biolum. glow"),
+      pick(
+        "ornamentation.bioluminescence.pattern",
+        "bioluminescence",
+        BIO_PATTERNS,
+      ),
+      unit("ornamentation.bioluminescence.intensity", "bioluminescent glow"),
     ],
   },
   {
     key: "symmetry",
-    label: "SYMMETRY",
-    accent: "var(--accent)",
+    label: "Symmetry",
     fields: [
       pick("petals.symmetry", "type", SYMMETRIES),
       num("petals.symmetry_order", "order", 0, 20, 1),
@@ -214,8 +205,7 @@ const TAXONOMY: TaxonomySection[] = [
   },
   {
     key: "taxonomy",
-    label: "TAXONOMY",
-    accent: "var(--accent)",
+    label: "Taxonomy",
     fields: [pick("taxonomy.family", "family", FLOWER_FAMILIES)],
   },
 ];
@@ -285,443 +275,159 @@ function displayValueFor(field: FieldDef, current: unknown): string {
   return isPrimitive(current) ? String(current) : "";
 }
 
-const firstString = (
-  record: Record<string, unknown>,
-  keys: readonly string[],
-): string | null =>
-  keys
-    .map(key => record[key])
-    .find((value): value is string => typeof value === "string") ?? null;
-
-const stringOr = (value: unknown, fallback: string): string =>
-  typeof value === "string" ? value : fallback;
-
-// ── Field input ────────────────────────────────────────────────────────────
-
-type FieldInputProps = {
+function FieldInput({
+  field,
+  value,
+  onChange,
+}: {
   field: FieldDef;
   value: string;
-  isModified: boolean;
   onChange: (value: string) => void;
-};
-
-function FieldInput({ field, value, isModified, onChange }: FieldInputProps) {
-  const style = {
-    flex: 1,
-    padding: "0.125rem 0.25ch",
-    background: "var(--surface)",
-    border: `1px solid ${isModified ? "var(--accent-dim)" : "var(--border)"}`,
-    color: isModified ? "var(--text-tertiary)" : "var(--text-secondary)",
-    fontSize: "var(--font-size-xs)",
-    fontFamily: "var(--font-mono)",
-    minWidth: 0,
-  };
-
+}) {
   if (field.type === "select" || field.type === "boolean") {
     const options = field.type === "select" ? field.options : BOOLEAN_OPTIONS;
     return (
       <select
+        className="field-select"
         value={value}
         onChange={e => onChange(e.target.value)}
-        style={style}
       >
-        <option value="">—</option>
-        {options.map(opt => (
-          <option key={opt} value={opt}>
-            {opt}
+        <option value="">Default</option>
+        {options.map(option => (
+          <option key={option} value={option}>
+            {option.replaceAll("_", " ")}
           </option>
         ))}
       </select>
     );
   }
-
-  if (field.type === "color") {
-    return (
-      <input
-        type="color"
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        style={{ ...style, width: "4rem", padding: 0 }}
-      />
-    );
-  }
-
+  const limits =
+    field.type === "number"
+      ? { min: field.min, max: field.max, step: field.step }
+      : {};
   return (
     <input
-      type="number"
-      step={field.step}
-      min={field.min}
-      max={field.max}
+      className="field"
+      type={field.type}
+      {...limits}
       value={value}
       onChange={e => onChange(e.target.value)}
-      style={{ ...style, width: "4rem" }}
     />
   );
 }
 
-// ── Component ──────────────────────────────────────────────────────────────
+export function PartEditor({ sessionId, spec, conn }: PartEditorProps) {
+  const [changes, setChanges] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const parsed = parseSpec(spec) ?? {};
+  const count = Object.keys(changes).length;
+  const rawLayers = getNestedValue(parsed, "petals.layers");
+  const layers: unknown[] = Array.isArray(rawLayers) ? rawLayers : [];
 
-export function PartEditor({
-  sessionId,
-  spec: specRaw,
-  constituents = [],
-}: PartEditorProps) {
-  const { conn } = useSession();
-  const [overrides, setOverrides] = useState<Record<string, string>>({});
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-
-  const spec = parseSpec(specRaw) ?? {};
-  const specName = firstString(spec, ["name", "common_name"]);
-  const species = firstString(spec, ["species"]);
-
-  const toggleSection = (key: string) =>
-    setCollapsed(prev => ({ ...prev, [key]: !prev[key] }));
-
-  const handleChange = (path: string, value: string) => {
-    setOverrides(prev =>
-      value === ""
-        ? Object.fromEntries(
-            Object.entries(prev).filter(([key]) => key !== path),
-          )
-        : { ...prev, [path]: value },
-    );
-  };
-
-  const handleFork = () => {
-    if (!conn || Object.keys(overrides).length === 0) return;
-
-    void Promise.all(
-      Object.entries(overrides).map(([path, value]) =>
-        conn.reducers.forkPart({
-          sessionId: BigInt(sessionId),
-          partPath: path,
-          overrideJson: value,
-          forkedFrom: path,
-        }),
-      ),
-    );
-
-    setOverrides({});
-  };
-
-  const modifiedCount = Object.keys(overrides).length;
+  async function apply() {
+    if (!conn || saving) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await Promise.all(
+        Object.entries(changes).map(([path, value]) =>
+          conn.reducers.forkPart({
+            sessionId: BigInt(sessionId),
+            partPath: path,
+            overrideJson: value,
+            forkedFrom: path,
+          }),
+        ),
+      );
+      setChanges({});
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-      {/* ── Constituents (always visible) ── */}
-      {constituents.length > 0 && (
-        <div
-          className="panel"
-          data-label={`Flowers (${constituents.length})`}
-          style={{ padding: "0.75rem 1ch 0.5rem", marginBottom: "0.5rem" }}
-        >
-          {constituents.map(c => {
-            const cSpec = parseSpec(c.spec) ?? {};
-            const name =
-              firstString(cSpec, ["name", "common_name", "species"]) ??
-              `Flower ${c.index}`;
-            const shape = getNestedValue(cSpec, "petals.layers.0.shape");
+    <fieldset className="trait-editor" disabled={saving}>
+      {TAXONOMY.map(section => (
+        <details key={section.key}>
+          <summary>{section.label}</summary>
+          {section.fields.map(field => {
+            const { path, label } = field;
+            const current = displayValueFor(
+              field,
+              getNestedValue(parsed, path),
+            );
             return (
-              <div
-                key={c.index}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "0.25rem 0",
-                  fontSize: "var(--font-size-sm)",
-                }}
+              <label
+                key={path}
+                className="trait-field"
+                data-edited={path in changes}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "0.1rem",
-                    minWidth: 0,
-                    flex: 1,
+                <span>{label.charAt(0).toUpperCase() + label.slice(1)}</span>
+                <FieldInput
+                  field={field}
+                  value={changes[path] ?? current}
+                  onChange={value => {
+                    setChanges(previous => {
+                      const next = { ...previous };
+                      if (!value || value === current) delete next[path];
+                      else next[path] = value;
+                      return next;
+                    });
                   }}
-                >
-                  <span style={{ color: "var(--text-secondary)" }}>
-                    {name}
-                    {c.index === 0 && (
-                      <span
-                        className="badge badge-positive"
-                        style={{ marginLeft: "0.5ch", verticalAlign: "middle" }}
-                      >
-                        hero
-                      </span>
-                    )}
-                  </span>
-                  {typeof shape === "string" && (
-                    <span
-                      style={{
-                        color: "var(--text-quaternary)",
-                        fontSize: "var(--font-size-xs)",
-                      }}
-                    >
-                      {shape}
-                    </span>
-                  )}
-                </div>
-                <div style={{ display: "flex", gap: "0.25rem", flexShrink: 0 }}>
-                  <button
-                    onClick={() => {
-                      void conn?.reducers.splitConstituent({
-                        sessionId: BigInt(sessionId),
-                        constituentIndex: c.index,
-                      });
-                    }}
-                    className="btn"
-                    style={{
-                      padding: "0.125rem 0.5ch",
-                      fontSize: "var(--font-size-xs)",
-                      color: "var(--accent)",
-                      borderColor: "rgba(103, 232, 249, 0.2)",
-                    }}
-                  >
-                    SPLIT
-                  </button>
-                  <button
-                    onClick={() => {
-                      void conn?.reducers.removeConstituent({
-                        sessionId: BigInt(sessionId),
-                        constituentIndex: c.index,
-                      });
-                    }}
-                    className="btn"
-                    style={{
-                      padding: "0.125rem 0.5ch",
-                      fontSize: "var(--font-size-xs)",
-                    }}
-                  >
-                    RM
-                  </button>
-                </div>
-              </div>
+                />
+              </label>
             );
           })}
+          {section.key === "petals" && layers.length > 1 && (
+            <div className="caption">
+              <p>Additional petal layers (read-only)</p>
+              {layers.slice(1).map((raw, i) => {
+                const layer = isRecord(raw) ? raw : {};
+                return (
+                  <p key={i}>
+                    Layer {i + 2}:{" "}
+                    {typeof layer.count === "number" ? layer.count : ""}{" "}
+                    {typeof layer.shape === "string" ? layer.shape : ""} petals
+                    {typeof layer.edge_style === "string"
+                      ? `, ${layer.edge_style} edges`
+                      : ""}
+                  </p>
+                );
+              })}
+            </div>
+          )}
+        </details>
+      ))}
+      {count > 0 && (
+        <div className="designer-actions trait-actions">
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={!conn}
+            onClick={apply}
+          >
+            Apply changes ({count})
+          </button>
+          <button
+            type="button"
+            className="btn btn--quiet"
+            onClick={() => {
+              setChanges({});
+              setFailed(false);
+            }}
+          >
+            Reset
+          </button>
+          {failed && (
+            <p role="alert" className="error-note">
+              Some changes could not be saved. Try again.
+            </p>
+          )}
         </div>
       )}
-
-      {/* ── Spec identity ── */}
-      <div style={{ marginBottom: "0.5rem" }}>
-        {specName !== null && (
-          <div
-            style={{
-              color: "var(--text-primary)",
-              fontSize: "var(--font-size-sm)",
-              fontWeight: 600,
-            }}
-          >
-            {specName}
-          </div>
-        )}
-        {species !== null && (
-          <div
-            style={{
-              color: "var(--text-tertiary)",
-              fontSize: "var(--font-size-xs)",
-              fontStyle: "italic",
-            }}
-          >
-            {species}
-          </div>
-        )}
-      </div>
-
-      {/* ── Taxonomy sections ── */}
-      {TAXONOMY.map(section => {
-        const isCollapsed = collapsed[section.key] ?? false;
-        const sectionModified = section.fields.filter(
-          field => overrides[field.path] !== undefined,
-        ).length;
-
-        return (
-          <div key={section.key} style={{ marginBottom: "0.25rem" }}>
-            {/* Section header */}
-            <button
-              onClick={() => toggleSection(section.key)}
-              style={{
-                width: "100%",
-                display: "flex",
-                alignItems: "center",
-                gap: "0.5ch",
-                padding: "0.25rem 0",
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                fontFamily: "var(--font-mono)",
-                fontSize: "var(--font-size-xs)",
-                color: section.accent,
-                letterSpacing: "0.06em",
-                textAlign: "left",
-              }}
-            >
-              <span
-                style={{
-                  color: "var(--text-quaternary)",
-                  width: "1.5ch",
-                  textAlign: "center",
-                }}
-              >
-                {isCollapsed ? "▸" : "▾"}
-              </span>
-              <span>{section.label}</span>
-              {sectionModified > 0 && (
-                <span
-                  style={{
-                    marginLeft: "auto",
-                    color: "var(--text-tertiary)",
-                    fontSize: "var(--font-size-2xs)",
-                  }}
-                >
-                  {sectionModified} modified
-                </span>
-              )}
-            </button>
-
-            {/* Fields */}
-            {!isCollapsed && (
-              <div
-                style={{
-                  paddingLeft: "1.5ch",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.1875rem",
-                }}
-              >
-                {section.fields.map(field => {
-                  const overrideValue = overrides[field.path];
-                  const displayValue =
-                    overrideValue ??
-                    displayValueFor(field, getNestedValue(spec, field.path));
-                  const isModified = overrideValue !== undefined;
-
-                  return (
-                    <div
-                      key={field.path}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "0.5ch",
-                        fontSize: "var(--font-size-xs)",
-                      }}
-                    >
-                      <span
-                        style={{
-                          color: isModified
-                            ? "var(--text-tertiary)"
-                            : "var(--text-tertiary)",
-                          width: "10ch",
-                          flexShrink: 0,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {field.label}
-                      </span>
-                      <FieldInput
-                        field={field}
-                        value={displayValue}
-                        isModified={isModified}
-                        onChange={value => handleChange(field.path, value)}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })}
-
-      {/* ── Additional petal layers ── */}
-      {run(() => {
-        const rawLayers = getNestedValue(spec, "petals.layers");
-        const layers: unknown[] = Array.isArray(rawLayers) ? rawLayers : [];
-        if (layers.length <= 1) return null;
-        return (
-          <div style={{ marginTop: "0.25rem" }}>
-            <div
-              style={{
-                fontSize: "var(--font-size-xs)",
-                color: "var(--text-tertiary)",
-                padding: "0.25rem 0",
-                borderTop: "1px solid var(--border)",
-              }}
-            >
-              + {layers.length - 1} more petal layer
-              {layers.length > 2 ? "s" : ""} (read-only)
-            </div>
-            {layers.slice(1).map((rawLayer, i) => {
-              const layer = isRecord(rawLayer) ? rawLayer : {};
-              const count =
-                typeof layer.count === "number" ? String(layer.count) : "?";
-              const edge =
-                typeof layer.edge_style === "string"
-                  ? `[${layer.edge_style}]`
-                  : "";
-              return (
-                <div
-                  key={i}
-                  style={{
-                    fontSize: "var(--font-size-2xs)",
-                    color: "var(--text-quaternary)",
-                    paddingLeft: "1.5ch",
-                    lineHeight: 1.8,
-                  }}
-                >
-                  L{i + 2}: {stringOr(layer.shape, "?")} x{count} {edge}
-                </div>
-              );
-            })}
-          </div>
-        );
-      })}
-
-      {/* ── Fork action ── */}
-      {modifiedCount > 0 && (
-        <button
-          onClick={handleFork}
-          className="btn btn-primary"
-          style={{ width: "100%", padding: "0.375rem", marginTop: "0.5rem" }}
-        >
-          FORK {modifiedCount} PART{modifiedCount > 1 ? "S" : ""}
-        </button>
-      )}
-
-      {modifiedCount === 0 && (
-        <p
-          style={{
-            color: "var(--text-quaternary)",
-            fontSize: "var(--font-size-2xs)",
-            marginTop: "0.375rem",
-          }}
-        >
-          Adjust values to fork parts. Forks create personal variants others can
-          discover.
-        </p>
-      )}
-
-      {/* ── Delete ── */}
-      <div
-        style={{
-          marginTop: "0.5rem",
-          borderTop: "1px solid var(--border)",
-          paddingTop: "0.5rem",
-        }}
-      >
-        <button
-          onClick={() => {
-            void conn?.reducers.deleteSession({ sessionId: BigInt(sessionId) });
-          }}
-          className="btn btn-danger"
-          style={{ width: "100%", padding: "0.375rem" }}
-        >
-          DELETE {constituents.length > 1 ? "BUNDLE" : "FLOWER"}
-        </button>
-      </div>
-    </div>
+    </fieldset>
   );
 }

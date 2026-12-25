@@ -1,0 +1,106 @@
+@layer views {
+  .gardens {
+    padding: var(--space-8) var(--gutter) var(--space-12);
+  }
+
+  .gardens h1 {
+    font-size: 2rem;
+    line-height: 1.15;
+  }
+
+  .gardens > p {
+    margin-top: var(--space-2);
+    color: var(--ink-2);
+  }
+
+  .gardens__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: var(--space-6);
+    margin-top: var(--space-6);
+  }
+
+  .garden-card {
+    min-width: 0;
+  }
+
+  .garden-card__art {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1;
+    background: var(--ground);
+    border: 1px solid var(--rule);
+  }
+
+  .garden-card__enter {
+    position: absolute;
+    inset: -1px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid var(--leaf);
+  }
+
+  .garden-card__enter:hover {
+    border-color: var(--leaf-light);
+  }
+
+  .garden-card__empty {
+    color: var(--ink-2);
+    font-size: 1.125rem;
+  }
+
+  .garden-card h2 {
+    margin: var(--space-3) 0 var(--space-1);
+    font-size: 1.25rem;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+  }
+
+  .garden-card__details,
+  .garden-card__here {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .garden-card__details {
+    justify-content: space-between;
+    color: var(--ink-2);
+  }
+
+  @media (max-width: 660px) {
+    .shell__top:has(.gardens__online) {
+      flex-wrap: wrap;
+      gap: var(--space-2);
+      padding-block: var(--space-2);
+    }
+
+    .shell__top-right:has(.gardens__online) {
+      width: 100%;
+      flex-wrap: wrap;
+      gap: var(--space-1);
+    }
+
+    .gardens__online {
+      margin-right: auto;
+    }
+  }
+
+  .zone-preview-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+
+  @media (max-width: 380px) {
+    .gardens__online {
+      width: 100%;
+    }
+
+    .gardens__grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

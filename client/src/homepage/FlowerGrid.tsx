@@ -1,365 +1,254 @@
-import { useMemo, memo } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { useSession } from "../session/SessionProvider.tsx";
-import {
-  useFlowerSessions,
-  useFlowerSpecs,
-  useUsers,
-  usePartOverrides,
-} from "../spacetime/hooks.ts";
-import type { FlowerSession, FlowerSpec, User } from "../spacetime/types.ts";
-import { isVariant } from "../spacetime/types.ts";
-import type { ArrangementMeta } from "../flower/render.ts";
 import {
   arrangementFlowers,
   inheritedMeta,
   overridesBySession,
+  type ArrangementFlower,
+  type ArrangementMeta,
 } from "../spacetime/arrangements.ts";
-import { PixiMiniCanvas } from "./PixiMiniCanvas.tsx";
+import {
+  useFlowerSessions,
+  useFlowerSpecs,
+  usePartOverrides,
+  useUsers,
+} from "../spacetime/hooks.ts";
+import {
+  isVariant,
+  type FlowerSession,
+  type FlowerSpec,
+  type User,
+} from "../spacetime/types.ts";
+import { AppShell } from "../ui/AppShell.tsx";
+import { ZonePreview } from "./ZonePreview.tsx";
+import "./gardens.css";
 
 interface FlowerGridProps {
   onEnterDesigner: () => void;
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
+  chatDrawer?: ReactNode;
 }
 
-type ZoneData = {
-  user: User;
-  allSessions: readonly FlowerSession[];
-  isYours: boolean;
-};
+interface PreviewData {
+  specBySessionId: Map<string, FlowerSpec>;
+  constituentMap: Map<string, ArrangementFlower[]>;
+  arrangementMetaMap: Map<string, ArrangementMeta>;
+}
 
-export function FlowerGrid({ onEnterDesigner }: FlowerGridProps) {
+function previewSignature(
+  sessions: readonly FlowerSession[],
+  data: PreviewData,
+) {
+  return JSON.stringify(
+    sessions.map(session => {
+      const id = String(session.id);
+      const spec = data.specBySessionId.get(id);
+      return [
+        id,
+        session.canvasX,
+        session.canvasY,
+        session.flowerCount,
+        spec?.version,
+        spec?.spec,
+        data.constituentMap.get(id),
+        data.arrangementMetaMap.get(id),
+      ];
+    }),
+  );
+}
+
+export function FlowerGrid({
+  onEnterDesigner,
+  chatOpen = false,
+  onToggleChat,
+  chatDrawer,
+}: FlowerGridProps) {
   const { state, conn, identityHex } = useSession();
   const sessions = useFlowerSessions(conn);
   const specs = useFlowerSpecs(conn);
   const users = useUsers(conn);
   const partOverrides = usePartOverrides(conn);
-  const onlineCount = useMemo(
-    () => users.filter(u => u.online).length,
-    [users],
-  );
+  const onlineCount = users.filter(user => user.online).length;
 
-  const overridesBySid = useMemo(
-    () => overridesBySession(partOverrides),
-    [partOverrides],
-  );
-  const constituentMap = useMemo(
-    () =>
-      new Map(
-        [...overridesBySid].map(([sid, rows]) => [
-          sid,
-          arrangementFlowers(rows),
-        ]),
+  const arrangements = useMemo(() => {
+    const grouped = overridesBySession(partOverrides);
+    const constituentMap = new Map<string, ArrangementFlower[]>();
+    const arrangementMetaMap = new Map<string, ArrangementMeta>();
+    for (const [id, rows] of grouped) {
+      constituentMap.set(id, arrangementFlowers(rows));
+      const meta = inheritedMeta(id, grouped);
+      if (meta) arrangementMetaMap.set(id, meta);
+    }
+    return { constituentMap, arrangementMetaMap };
+  }, [partOverrides]);
+
+  const previews = useMemo(
+    () => ({
+      ...arrangements,
+      specBySessionId: new Map(
+        specs.map(spec => [String(spec.sessionId), spec]),
       ),
-    [overridesBySid],
-  );
-  const arrangementMetaMap = useMemo(
-    () =>
-      new Map(
-        [...overridesBySid.keys()].flatMap(
-          (sid): [string, ArrangementMeta][] => {
-            const meta = inheritedMeta(sid, overridesBySid);
-            return meta ? [[sid, meta]] : [];
-          },
-        ),
-      ),
-    [overridesBySid],
+    }),
+    [arrangements, specs],
   );
 
-  // Build a spec lookup by sessionId for O(1) access
-  const specBySessionId = useMemo(
-    () =>
-      specs.reduce<Map<string, FlowerSpec>>(
-        (acc, s) => acc.set(String(s.sessionId), s),
-        new Map(),
-      ),
-    [specs],
-  );
+  const byOwner = useMemo(() => {
+    const grouped = new Map<string, FlowerSession[]>();
+    for (const session of sessions) {
+      if (!isVariant(session.status, "Designing")) continue;
+      const owner = String(session.owner);
+      const bed = grouped.get(owner);
+      if (bed) bed.push(session);
+      else grouped.set(owner, [session]);
+    }
+    return grouped;
+  }, [sessions]);
 
-  // Group all "Designing" sessions by owner
-  const sessionsByOwner = useMemo(
-    () =>
-      sessions
-        .filter(s => isVariant(s.status, "Designing"))
-        .reduce<Map<string, FlowerSession[]>>((acc, s) => {
-          const key = String(s.owner);
-          const list = acc.get(key) ?? [];
-          return acc.set(key, [...list, s]);
-        }, new Map()),
-    [sessions],
-  );
-
-  // Build zone data: one slot per user
   const zones = useMemo(
-    (): readonly ZoneData[] =>
+    () =>
       users
-        .map((user): ZoneData => ({
-          user,
-          allSessions: sessionsByOwner.get(String(user.identity)) ?? [],
-          isYours: String(user.identity) === identityHex,
-        }))
-        .filter(z => z.allSessions.length > 0 || z.isYours)
+        .map(user => {
+          const id = String(user.identity);
+          const bed = byOwner.get(id) ?? [];
+          return {
+            id,
+            user,
+            bed,
+            isYours: id === identityHex,
+            signature: previewSignature(bed, previews),
+          };
+        })
+        .filter(zone => zone.isYours || zone.bed.length > 0)
         .sort((a, b) => {
-          if (a.isYours) return -1;
-          if (b.isYours) return 1;
-          if (a.user.online && !b.user.online) return -1;
-          if (!a.user.online && b.user.online) return 1;
-          if (a.user.online && b.user.online) {
-            return Number(a.user.joinedAt) - Number(b.user.joinedAt);
-          }
-          return Number(b.user.totalOrders) - Number(a.user.totalOrders);
+          if (a.isYours !== b.isYours) return a.isYours ? -1 : 1;
+          if (a.user.online !== b.user.online) return a.user.online ? -1 : 1;
+          return a.user.online
+            ? Number(
+                a.user.joinedAt.microsSinceUnixEpoch -
+                  b.user.joinedAt.microsSinceUnixEpoch,
+              )
+            : b.user.totalOrders - a.user.totalOrders;
         }),
-    [users, sessionsByOwner, identityHex],
-  );
-
-  const userNameMap = useMemo(
-    () => new Map(users.map(u => [String(u.identity), u.name])),
-    [users],
+    [users, byOwner, identityHex, previews],
   );
 
   return (
-    <div
-      style={{
-        width: "100%",
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      <header
-        style={{
-          padding: "0.75rem 1.5ch",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          borderBottom: "1px solid var(--border)",
-          background: "var(--surface)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "baseline", gap: "1.5ch" }}>
+    <AppShell
+      topLeft={
+        <>
           <span className="wordmark">flower-maker</span>
-          <span className="label">Everyone designing flowers, live.</span>
-        </div>
-
-        <div
-          style={{
-            display: "flex",
-            gap: "2ch",
-            alignItems: "center",
-          }}
-        >
-          <span className="label">
-            <span style={{ color: "var(--text-primary)" }}>{onlineCount}</span>{" "}
-            online
+          {(state === "disconnected" || state === "error") && (
+            <span className="error-note" role="alert">
+              We can't reach the garden. Refresh to try again.
+            </span>
+          )}
+        </>
+      }
+      topRight={
+        <>
+          <span className="gardens__online caption">
+            {onlineCount} {onlineCount === 1 ? "gardener" : "gardeners"} here
+            now
           </span>
-          <span className="label">
-            <span style={{ color: "var(--text-primary)" }}>{zones.length}</span>{" "}
-            zones
-          </span>
-          <ConnectionStatus state={state} />
+          {onToggleChat && (
+            <button
+              type="button"
+              className="shell__nav-btn"
+              aria-pressed={chatOpen}
+              onClick={onToggleChat}
+            >
+              Chat
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={onEnterDesigner}
+          >
+            Enter your garden
+          </button>
+        </>
+      }
+      stageScrollable
+      stage={
+        <div className="gardens">
+          <h1>Gardens</h1>
+          <p>Live stems streaming across every gardener's bed.</p>
+          <div className="gardens__grid">
+            {zones.map(zone => (
+              <ZoneCard
+                key={zone.id}
+                user={zone.user}
+                sessions={zone.bed}
+                signature={zone.signature}
+                previews={previews}
+                onEnter={zone.isYours ? onEnterDesigner : undefined}
+              />
+            ))}
+          </div>
         </div>
-      </header>
+      }
+      drawer={chatDrawer}
+    />
+  );
+}
 
-      {/* ── Zone Grid ── */}
-      <div
-        className="zone-grid"
-        style={{
-          gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
-        }}
-      >
-        {zones.map(zone => (
-          <div key={String(zone.user.identity)} className="zone-enter">
-            <MemoZoneCard
-              zone={zone}
-              specBySessionId={specBySessionId}
-              constituentMap={constituentMap}
-              arrangementMetaMap={arrangementMetaMap}
-              userName={userNameMap.get(String(zone.user.identity))}
-              onClick={zone.isYours ? onEnterDesigner : undefined}
+interface ZoneCardProps {
+  user: User;
+  sessions: readonly FlowerSession[];
+  signature: string;
+  previews: PreviewData;
+  onEnter: (() => void) | undefined;
+}
+
+const ZoneCard = memo(
+  function ZoneCard({ user, sessions, previews, onEnter }: ZoneCardProps) {
+    const stems = sessions.reduce(
+      (sum, session) => sum + session.flowerCount,
+      0,
+    );
+    return (
+      <figure className="garden-card">
+        <div className="garden-card__art">
+          {sessions.length ? (
+            <ZonePreview sessions={sessions} {...previews} />
+          ) : (
+            <span className="garden-card__empty serif">
+              Nothing planted yet
+            </span>
+          )}
+          {onEnter && (
+            <button
+              type="button"
+              className="garden-card__enter"
+              aria-label="Enter your garden"
+              onClick={onEnter}
             />
-          </div>
-        ))}
-
-        {/* Empty state */}
-        {zones.length === 0 && state === "connected" && (
-          <div
-            style={{
-              gridColumn: "1 / -1",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "var(--text-quaternary)",
-              fontSize: "var(--font-size-sm)",
-              padding: "3rem",
-            }}
-          >
-            No one is designing yet. Click your zone to start.
-          </div>
-        )}
-
-        {state !== "connected" && (
-          <div
-            style={{
-              gridColumn: "1 / -1",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "var(--text-quaternary)",
-              fontSize: "var(--font-size-sm)",
-              padding: "3rem",
-            }}
-          >
-            {state === "connecting" ? (
-              <span>
-                Connecting
-                <span className="generating" />
+          )}
+        </div>
+        <figcaption>
+          <h2>{user.name ?? String(user.identity).slice(0, 8)}</h2>
+          <div className="garden-card__details caption">
+            <span>
+              {stems} {stems === 1 ? "stem" : "stems"}
+            </span>
+            {user.online ? (
+              <span className="garden-card__here">
+                <span className="dot-online" aria-hidden="true" />
+                Here now
               </span>
             ) : (
-              <span style={{ color: "var(--negative)" }}>
-                The database is offline. Restart it and refresh.
-              </span>
+              "Away"
             )}
           </div>
-        )}
-      </div>
-
-      {/* ── Bottom status bar ── */}
-      <div className="status-bar">
-        <span>flower-maker v0.1</span>
-        <span className="sep">│</span>
-        <span>
-          {sessions.filter(s => isVariant(s.status, "Designing")).length} active
-          sessions
-        </span>
-        <span className="sep">│</span>
-        <span>{specs.length} specs loaded</span>
-        <span style={{ marginLeft: "auto" }}>spacetimedb</span>
-      </div>
-    </div>
-  );
-}
-
-/** Empty zone placeholder: a faint crosshair. */
-function EmptyZoneIcon({ isYours }: { isYours: boolean }) {
-  const color = isYours ? "var(--border-hover)" : "var(--border)";
-  return (
-    <svg
-      style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
-      viewBox="0 0 40 40"
-    >
-      <line x1="20" y1="10" x2="20" y2="30" stroke={color} strokeWidth="1" />
-      <line x1="10" y1="20" x2="30" y2="20" stroke={color} strokeWidth="1" />
-      <line x1="13" y1="13" x2="27" y2="27" stroke={color} strokeWidth="0.5" />
-      <line x1="27" y1="13" x2="13" y2="27" stroke={color} strokeWidth="0.5" />
-      {isYours && (
-        <text
-          x="20"
-          y="36"
-          textAnchor="middle"
-          fill="var(--text-quaternary)"
-          fontSize="2.5"
-          letterSpacing="0.3"
-          fontFamily="var(--font-mono)"
-        >
-          YOUR ZONE
-        </text>
-      )}
-    </svg>
-  );
-}
-
-// ── Zone card ────────────────────────────────────────────────────────────
-
-type ZoneCardProps = {
-  zone: ZoneData;
-  specBySessionId: Map<string, FlowerSpec>;
-  constituentMap: Map<string, Array<{ spec: string; sid: number }>>;
-  arrangementMetaMap: Map<string, ArrangementMeta>;
-  userName?: string;
-  onClick?: () => void;
-};
-
-const MemoZoneCard = memo(
-  function ZoneCard({
-    zone,
-    specBySessionId,
-    constituentMap,
-    arrangementMetaMap,
-    userName,
-    onClick,
-  }: ZoneCardProps) {
-    const { user, allSessions, isYours } = zone;
-
-    return (
-      <div
-        onClick={onClick}
-        className="zone-card"
-        data-yours={isYours ? "true" : undefined}
-        data-offline={!user.online ? "true" : undefined}
-      >
-        {allSessions.length > 0 ? (
-          <PixiMiniCanvas
-            sessions={allSessions}
-            specBySessionId={specBySessionId}
-            constituentMap={constituentMap}
-            arrangementMetaMap={arrangementMetaMap}
-          />
-        ) : (
-          <EmptyZoneIcon isYours={isYours} />
-        )}
-
-        {/* Zone label overlay */}
-        <div className="zone-label">
-          <span className="name">
-            {isYours && (
-              <span style={{ color: "var(--accent)", marginRight: "0.5ch" }}>
-                ▸
-              </span>
-            )}
-            {userName ?? String(user.identity).slice(0, 8)}
-          </span>
-          <span>
-            {allSessions.length > 0 && (
-              <span style={{ color: "var(--text-tertiary)" }}>
-                {allSessions.length}{" "}
-                {allSessions.length === 1 ? "flower" : "flowers"}
-              </span>
-            )}
-            {user.online && (
-              <span
-                style={{
-                  color: "var(--positive)",
-                  marginLeft: "0.5ch",
-                  fontSize: "0.5rem",
-                }}
-              >
-                ●
-              </span>
-            )}
-          </span>
-        </div>
-      </div>
+        </figcaption>
+      </figure>
     );
   },
   (prev, next) =>
-    String(prev.zone.user.identity) === String(next.zone.user.identity) &&
-    prev.userName === next.userName &&
-    prev.zone.user.online === next.zone.user.online &&
-    prev.zone.allSessions.length === next.zone.allSessions.length &&
-    prev.zone.isYours === next.zone.isYours &&
-    prev.specBySessionId === next.specBySessionId &&
-    prev.constituentMap === next.constituentMap &&
-    prev.arrangementMetaMap === next.arrangementMetaMap &&
-    prev.onClick === next.onClick,
+    prev.signature === next.signature &&
+    prev.user.name === next.user.name &&
+    prev.user.online === next.user.online &&
+    prev.onEnter === next.onEnter,
 );
-
-function ConnectionStatus({ state }: { state: string }) {
-  const stateConfig: Record<string, { label: string; cls: string }> = {
-    connected: { label: "Connected", cls: "badge-positive" },
-    connecting: { label: "Connecting", cls: "badge-muted" },
-  };
-  const config = stateConfig[state] ?? {
-    label: "Offline",
-    cls: "badge-negative",
-  };
-
-  return <span className={`badge ${config.cls}`}>{config.label}</span>;
-}

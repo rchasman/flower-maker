@@ -1,0 +1,344 @@
+@layer views {
+  .grow-panel,
+  .specimen-panel,
+  .template-picker {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+    overflow-wrap: anywhere;
+  }
+
+  .designer-section {
+    border-top: 1px solid var(--rule);
+    padding-top: var(--space-4);
+  }
+
+  .designer-section > h2 {
+    font-size: 1.375rem;
+    line-height: 1.25;
+    margin-bottom: var(--space-4);
+  }
+
+  .designer-actions,
+  .field-bar,
+  .field-bar__wind,
+  .combine-banner,
+  .stem-row__main,
+  .constituents li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .grow-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2);
+  }
+
+  .grow-form textarea {
+    grid-column: 1 / -1;
+    min-height: 100px;
+  }
+
+  .grow-form .btn {
+    padding-inline: var(--space-6);
+  }
+
+  .growth-entry + .growth-entry {
+    border-top: 1px solid var(--rule);
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+
+  .growth-name {
+    flex: 1 1 7rem;
+  }
+
+  .growth-answers,
+  .order-details pre {
+    background: var(--ground);
+    color: var(--ink-2);
+    padding: var(--space-3);
+    margin: var(--space-2) 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    max-height: 10rem;
+    overscroll-behavior: contain;
+  }
+
+  .template-picker h3,
+  .growth-name,
+  .stems-empty,
+  .stem-description .serif,
+  .scientific-name {
+    font-size: 1.125rem;
+    line-height: 1.35;
+  }
+
+  .template-picker h3 {
+    margin-bottom: var(--space-2);
+  }
+
+  .template-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4) var(--space-2);
+  }
+
+  .template-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+    background: transparent;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    font-size: 0.875rem;
+    line-height: 1.35;
+    min-width: 0;
+  }
+
+  .template-tile img {
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: contain;
+    image-rendering: pixelated;
+    border: 1px solid var(--rule);
+    background: var(--ground);
+  }
+
+  .template-tile:hover:not(:disabled) img,
+  .template-tile[aria-busy="true"] img {
+    border-color: var(--leaf);
+  }
+
+  .template-tile:hover:not(:disabled),
+  .template-tile[aria-busy="true"] .caption,
+  .stem-description:hover:not(:disabled) .serif,
+  .trait-field[data-edited="true"] {
+    color: var(--leaf-light);
+  }
+
+  .template-tile:disabled,
+  .stem-description:disabled {
+    cursor: default;
+    color: var(--ink-2);
+  }
+
+  .combine-banner {
+    position: sticky;
+    top: 0;
+    background: var(--raised);
+    border-left: 2px solid var(--leaf);
+    padding: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+
+  .combine-banner p {
+    flex: 1 1 10rem;
+  }
+
+  .stems-empty {
+    max-width: 20ch;
+    padding-block: var(--space-6);
+    color: var(--ink-2);
+  }
+
+  .stem-row {
+    border-bottom: 1px solid var(--rule);
+    padding-block: var(--space-3);
+  }
+
+  .stem-row[data-selected="true"] {
+    background: var(--leaf-wash);
+    padding-inline: var(--space-2);
+  }
+
+  .stem-description {
+    display: grid;
+    flex: 1 1 8rem;
+    gap: var(--space-1);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  .constituents {
+    list-style: none;
+    padding: 0;
+  }
+
+  .constituents li {
+    padding-block: var(--space-3);
+    justify-content: space-between;
+  }
+
+  .constituents li + li,
+  .trait-editor details + details {
+    border-top: 1px solid var(--rule);
+  }
+
+  .stem-members summary,
+  .order-details summary,
+  .trait-editor summary {
+    cursor: pointer;
+    padding-block: var(--space-2);
+    color: var(--ink-2);
+    font-size: 0.875rem;
+  }
+
+  .stem-members summary:hover,
+  .order-details summary:hover,
+  .trait-editor summary:hover,
+  .trait-editor details[open] summary {
+    color: var(--ink);
+  }
+
+  .specimen-panel > header h2 {
+    margin-top: var(--space-4);
+    font-size: 1.75rem;
+    line-height: 1.2;
+  }
+
+  .scientific-name,
+  .harmony-note {
+    color: var(--ink-2);
+    margin-top: var(--space-1);
+  }
+
+  .harmony-note {
+    margin-top: var(--space-3);
+  }
+
+  .specimen-measures,
+  .trait-field {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    font-size: 0.875rem;
+  }
+
+  .specimen-measures dt {
+    color: var(--ink-2);
+    margin-bottom: var(--space-1);
+  }
+
+  .trait-editor {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .trait-editor summary {
+    padding-block: var(--space-3);
+    font-weight: 500;
+  }
+
+  .trait-field {
+    align-items: center;
+    margin-bottom: var(--space-2);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .trait-field input[type="color"] {
+    padding: var(--space-1);
+    height: var(--control-h);
+  }
+
+  .trait-field[data-edited="true"] :is(input, select) {
+    border-color: var(--leaf);
+  }
+
+  .trait-actions {
+    padding-top: var(--space-3);
+  }
+
+  .specimen-footer {
+    position: sticky;
+    bottom: calc(-1 * var(--space-4));
+    background: var(--panel);
+    padding-block: var(--space-3);
+    border-top: 1px solid var(--rule-strong);
+  }
+
+  .specimen-footer,
+  .order-flow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .specimen-footer .designer-actions .btn {
+    flex: 1;
+  }
+
+  .specimen-footer:has(details[open]) {
+    position: static;
+  }
+
+  .field-bar {
+    width: 100%;
+    gap: var(--space-2) var(--space-4);
+    color: var(--ink-2);
+    font-size: 0.875rem;
+  }
+
+  .field-bar__hint {
+    margin-left: auto;
+  }
+
+  @media (width < 900px) {
+    .field-bar__hint {
+      display: none;
+    }
+  }
+
+  @media (width < 420px) {
+    .field-bar {
+      column-gap: var(--space-2);
+    }
+    .field-bar .segmented__item {
+      padding-inline: var(--space-2);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .field-bar .segmented__item,
+    .field-bar .btn,
+    .grow-panel .btn,
+    .stems-panel .btn,
+    .specimen-panel .btn {
+      min-height: var(--control-h);
+    }
+  }
+
+  .flower-canvas-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--ground);
+    touch-action: none;
+    user-select: none;
+  }
+
+  .flower-canvas-el {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+
+  @media (max-height: 600px) {
+    .specimen-footer {
+      position: static;
+    }
+  }
+}

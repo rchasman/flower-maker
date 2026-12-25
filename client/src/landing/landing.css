@@ -1,0 +1,108 @@
+@layer views {
+  .landing {
+    height: 100%;
+    overflow-y: auto;
+    background: var(--ground);
+  }
+
+  .landing__scene {
+    position: relative;
+    min-height: 100%;
+    display: grid;
+    grid-template-rows: auto minmax(min-content, 1fr) 34vh;
+  }
+
+  .landing__header {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--space-3) var(--gutter);
+    min-height: calc(var(--control-h) + 2 * var(--space-3));
+  }
+
+  .invitation {
+    position: relative;
+    align-self: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-4);
+    text-align: center;
+    padding: var(--space-6) var(--gutter);
+    overflow-wrap: anywhere;
+  }
+
+  .invitation__kicker,
+  .invitation__status {
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+
+  .invitation h1 {
+    max-width: 22ch;
+    font-size: clamp(2.75rem, 5.5vw, 5rem);
+    line-height: 1.02;
+    text-wrap: balance;
+  }
+
+  .invitation__body {
+    max-width: 48ch;
+    color: var(--ink-2);
+    font-size: 1.0625rem;
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+
+  .invitation__form {
+    width: min(100%, 27rem);
+    text-align: left;
+    margin-top: var(--space-2);
+  }
+
+  .invitation__entry {
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  .invitation__entry .field {
+    min-width: 0;
+    font-size: 1rem;
+  }
+
+  .invitation__greeting {
+    font-size: 1.25rem;
+    color: var(--ink-2);
+  }
+
+  .invitation--loader h1 {
+    font-size: clamp(2rem, 4vw, 3.25rem);
+  }
+
+  .invitation__progress {
+    display: flex;
+    gap: var(--space-2);
+    width: min(100%, 18rem);
+    margin-top: var(--space-3);
+  }
+
+  .invitation__progress span {
+    flex: 1;
+    height: 3px;
+    background: var(--rule-strong);
+  }
+
+  .invitation__progress [data-reached="true"] {
+    background: var(--leaf);
+  }
+
+  .invitation__progress[data-failed="true"] span {
+    background: var(--danger);
+  }
+
+  @media (max-width: 420px) {
+    .invitation__entry {
+      flex-direction: column;
+    }
+  }
+}

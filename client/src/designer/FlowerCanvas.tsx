@@ -1,786 +1,518 @@
 import {
-  useRef,
-  useEffect,
-  useCallback,
-  useImperativeHandle,
   forwardRef,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
 } from "react";
+import { generateSoilBed } from "../botanical/bed.ts";
+import { createCanvasPress } from "../botanical/canvasPress.ts";
+import { unpackRgb } from "../botanical/inks.ts";
+import { buildMarks } from "../botanical/marks.ts";
 import {
-  Application,
-  Graphics,
-  Container,
-  Circle,
-  Filter,
-  GraphicsContextSystem,
-  Rectangle,
-} from "pixi.js";
-import type { FlowerRenderData } from "../wasm/loop.ts";
-import {
-  createFlowerPlan,
-  createArrangementPlan,
-  type FlowerPlan,
-  type ArrangementPlan,
-  type ArrangementMeta,
-} from "../flower/render.ts";
-import {
-  createArrangementScene,
-  createFlowerScene,
-  type FlowerScene,
-} from "../flower/scene.ts";
-import type { ArrangementFlower } from "../spacetime/arrangements.ts";
-import {
-  gardenBed,
-  setCanvasViewport,
-  type CanvasEvents,
-} from "../spacetime/bridge.ts";
-import { depthScale, drawBed, plantRadius } from "../canvas/garden.ts";
-import {
-  createMergeGlowFilter,
-  createDarkFantasyDitherFilter,
-} from "../canvas/shaders.ts";
+  depthScale,
+  expandInstances,
+  pickInstance,
+  roundFoot,
+  type Instance,
+  type Placement,
+} from "../botanical/placement.ts";
+import { PlateCache } from "../botanical/plates.ts";
+import type { Press, PressFrame, PressView } from "../botanical/press.ts";
+import { parsePlantTraits, type PlantTraits } from "../botanical/traits.ts";
+import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
+import { WindState } from "../botanical/wind.ts";
+import { BED_TOP, bouquet, plantRadius } from "../canvas/garden.ts";
 import {
   createMergeEffect,
   tickMergeEffect,
   type MergeEffectState,
 } from "../canvas/MergeEffect.ts";
+import type {
+  ArrangementFlower,
+  ArrangementMeta,
+} from "../spacetime/arrangements.ts";
+import { gardenBed, setCanvasViewport } from "../spacetime/bridge.ts";
+import type { FlowerRenderData } from "../wasm/loop.ts";
 
-export interface FlowerCanvasHandle extends CanvasEvents {
-  /** Push new render data each frame from the WASM loop. Pool is reused; only first `count` entries are valid. */
-  updateFlowers(pool: FlowerRenderData[], count: number): void;
-  /** Update the spec map (sid → spec) — call when specs change. Only flowers whose spec changed are redrawn. */
+type RenderFlower = FlowerRenderData;
+export interface FlowerCanvasHandle {
+  updateFlowers(pool: readonly RenderFlower[], count: number): void;
   setSpecMap(specs: Map<number, string>): void;
+  setArrangement(
+    sid: number,
+    flowers: ArrangementFlower[] | null,
+    meta?: ArrangementMeta | null,
+  ): void;
 }
-
-interface FlowerCanvasProps {
+export interface FlowerCanvasProps {
+  selectedId: number | null;
+  windSpeed?: number;
   onFlowerClick?: (sid: number) => void;
   onFlowerDrag?: (sid: number, x: number, y: number) => void;
-  /** a plant picked up (true) or let go (false) */
   onFlowerHold?: (sid: number, held: boolean) => void;
   onFlowerDragEnd?: (sid: number, x: number, y: number) => void;
-  /** a flower dropped onto another, at the target's position in canvas px */
   onMergeDrop?: (
     dragSid: number,
     targetSid: number,
     x: number,
     y: number,
   ) => void;
-  selectedId?: number | null;
 }
 
-/** pixi stores a container's filters as one filter or a list; read them as a list. */
-function filterList(filters: Container["filters"]): readonly Filter[] {
-  if (filters === undefined) return [];
-  return filters instanceof Filter ? [filters] : filters;
-}
-
-// ── Module-scope constants (hoisted from hot loops) ──
-const MERGE_GLOW_DURATION = 2000;
-
-/** the longest step effects take, so a stalled tab does not jump them to the end */
-const MAX_FRAME_DT = 0.1;
-const SELECTION_RING_PAD = 6;
-/** px around a flower's drawn bounds that still grabs it */
+const DRAG_THRESHOLD = 8;
 const HIT_PAD = 10;
-/** how near, in plant radii, a dragged plant's foot must come to another's to merge: onto it, not beside it */
 const MERGE_RANGE = 1.2;
-const DRAG_THRESHOLD = 8; // px movement before click becomes drag
-/** selection, merge ring and particles draw over every plant */
-const OVERLAY_Z = Number.MAX_SAFE_INTEGER;
-/** a ring on the bed seen at three quarters: its depth over its width */
-const GROUND_RING_TILT = 0.3;
+const MERGE_GLOW_DURATION = 2000;
 const SHAKE_DURATION = 200;
-const CONNECTOR_SEGMENTS = 8;
-const CONNECTOR_DASH_INDICES = Array.from(
-  { length: CONNECTOR_SEGMENTS / 2 },
-  (_, i) => i * 2,
-);
 
-// ── Module-level reusable Set for hot-path sid tracking (zero per-frame allocation) ──
-const _activeSids = new Set<number>();
-
-type CachedPlan =
-  | { kind: "flower"; plan: FlowerPlan }
-  | { kind: "arrangement"; plan: ArrangementPlan };
-
-/** A scene on the stage and the plan it was drawn from; a new plan object means a new scene. */
-type PlacedScene = { scene: FlowerScene; plan: CachedPlan };
-
-/** The scene a plan draws into, or the plain arrangement scene. */
-function sceneFor(cached: CachedPlan): FlowerScene {
-  return cached.kind === "flower"
-    ? createFlowerScene(cached.plan)
-    : createArrangementScene(cached.plan);
-}
-
-/** The color a plan shows most: its first petal, or its lead flower's for an arrangement. */
-function planColor(cached: CachedPlan): number {
-  const plan =
-    cached.kind === "flower"
-      ? cached.plan
-      : (cached.plan.members[0]?.flowerPlan ?? null);
-  const layer = plan?.heads[0].layers[0];
-  return (
-    layer?.petals[0]?.color ?? layer?.corolla?.color ?? DEFAULT_PARTICLE_COLOR
-  );
-}
-
-const DEFAULT_PARTICLE_COLOR = 0xffffff;
-
-/** Hit area and selection ring for a drawn plan at radius r. */
-function footprintFor(cached: CachedPlan, r: number): Footprint {
-  return cached.kind === "flower"
-    ? flowerFootprint(cached.plan, r)
-    : arrangementFootprint(r);
-}
-
-/** Hit area and selection ring for one drawn plan at radius r, in the flower's local px. */
-type Footprint = {
-  hitArea: Circle | Rectangle;
-  drawRing: (g: Graphics) => void;
+type Drag = {
+  pointer: number;
+  sid: number;
+  started: boolean;
+  originX: number;
+  originY: number;
+  startX: number;
+  startY: number;
+  grabX: number;
+  grabY: number;
+};
+type Plant = {
+  foot: RenderFlower;
+  placement: Placement;
+  wind: WindState;
+  glowUntil: number;
+  seen: number;
 };
 
-/** A flower's footprint follows its plan bounds, so a spike or a spray is grabbed and ringed where it is drawn. */
-function flowerFootprint(plan: FlowerPlan, r: number): Footprint {
-  const { minX, minY, maxX, maxY } = plan.bounds;
-  const x = minX * r;
-  const y = minY * r;
-  const w = (maxX - minX) * r;
-  const h = (maxY - minY) * r;
-  return {
-    hitArea: new Rectangle(
-      x - HIT_PAD,
-      y - HIT_PAD,
-      w + HIT_PAD * 2,
-      h + HIT_PAD * 2,
-    ),
-    drawRing: g =>
-      g.ellipse(
-        x + w / 2,
-        y + h / 2,
-        (w / 2) * Math.SQRT2 + SELECTION_RING_PAD,
-        (h / 2) * Math.SQRT2 + SELECTION_RING_PAD,
-      ),
-  };
+function petalColor(traits: PlantTraits) {
+  const { r, g, b } = unpackRgb(traits.ramps[9]!);
+  return (r << 16) | (g << 8) | b;
 }
 
-function arrangementFootprint(r: number): Footprint {
+function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
+  const cache = new PlateCache();
+  const plants = new Map<number, Plant>();
+  const arrangements = new Map<
+    number,
+    NonNullable<ReturnType<typeof bouquet>>
+  >();
+  const effects: MergeEffectState[] = [];
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let specs = new Map<number, string>();
+  let drag: Drag | null = null;
+  let revision = 0,
+    dirty = true,
+    destroyed = false;
+  let press: Press = createCanvasPress();
+  let view: PressView = { width: 1, height: 1 },
+    ground = new Uint32Array(1);
+  let frame: PressFrame = { instances: [] };
+  let instances: Instance[] = [];
+  let amplitudes: number[] = [];
+  let cssW = 0,
+    cssH = 0,
+    dpr = 0,
+    ratioX = 1,
+    ratioY = 1;
+  let windSpeed = props().windSpeed ?? 0.6,
+    time = 0,
+    last = performance.now(),
+    shakeStart = -Infinity;
+  let animation = 0;
+
+  function cancelDrag() {
+    const active = drag;
+    if (!active) return;
+    drag = null;
+    if (stage.hasPointerCapture(active.pointer))
+      stage.releasePointerCapture(active.pointer);
+    if (!active.started) return;
+    const foot = plants.get(active.sid)?.foot;
+    if (foot) {
+      foot.x = active.startX;
+      foot.y = active.startY;
+      props().onFlowerDrag?.(active.sid, foot.x, foot.y);
+    }
+    props().onFlowerHold?.(active.sid, false);
+  }
+
+  const handle: FlowerCanvasHandle = {
+    updateFlowers(pool, count) {
+      // The simulation reuses its slots. Only the active prefix belongs to this tick.
+      revision++;
+      for (let i = 0; i < count; i++) {
+        const f = pool[i]!,
+          sid = f.sid,
+          existing = plants.get(sid);
+        if (existing) {
+          Object.assign(existing.foot, f);
+          existing.seen = revision;
+          continue;
+        }
+        const traits = parsePlantTraits(specs.get(sid), sid);
+        plants.set(sid, {
+          foot: { ...f },
+          placement: {
+            id: String(sid),
+            x: roundFoot(f.x * ratioX),
+            y: roundFoot(f.y * ratioY),
+            traits,
+            ...arrangements.get(sid),
+          },
+          wind: new WindState(f.x),
+          glowUntil: 0,
+          seen: revision,
+        });
+        dirty = true;
+      }
+      for (const [sid, p] of plants) {
+        if (p.seen === revision) continue;
+        plants.delete(sid);
+        if (drag?.sid === sid) cancelDrag();
+        arrangements.delete(sid);
+        dirty = true;
+      }
+    },
+    setSpecMap(next) {
+      for (const [sid, p] of plants) {
+        const spec = next.get(sid);
+        if (spec === specs.get(sid)) continue;
+        p.placement.traits = parsePlantTraits(spec, sid, p.placement.traits);
+        dirty = true;
+      }
+      specs = new Map(next);
+    },
+    setArrangement(sid, flowers, meta) {
+      const group = bouquet(flowers, meta, arrangements.get(sid)?.constituents);
+      if (group) arrangements.set(sid, group);
+      else arrangements.delete(sid);
+      const p = plants.get(sid);
+      if (p) {
+        p.placement.constituents = group?.constituents;
+        p.placement.adornment = group?.adornment;
+        dirty = true;
+      }
+    },
+  };
+
+  function nearest(source: Plant) {
+    let limit = MERGE_RANGE * plantRadius(cssH),
+      target: Plant | undefined;
+    for (const other of plants.values()) {
+      if (other === source || other.foot.alpha <= 0 || other.foot.scale <= 0)
+        continue;
+      const distance = Math.hypot(
+        other.foot.x - source.foot.x,
+        other.foot.y - source.foot.y,
+      );
+      if (distance < limit) {
+        limit = distance;
+        target = other;
+      }
+    }
+    return target;
+  }
+
+  function draw(now: number) {
+    const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
+    last = now;
+    if (!reduced.matches) time += dt;
+    const speed = props().windSpeed ?? 0.6;
+    windSpeed += (speed - windSpeed) * (1 - Math.exp(-dt * 5));
+    if (Math.abs(speed - windSpeed) < 0.001) windSpeed = speed;
+    const bed = gardenBed();
+    for (const { foot, placement: p, wind, glowUntil } of plants.values()) {
+      const x = roundFoot(foot.x * ratioX, p.x),
+        y = roundFoot(foot.y * ratioY, p.y);
+      const scale = depthScale(bed, foot.y, p.scale);
+      if (
+        x !== p.x ||
+        y !== p.y ||
+        scale !== p.scale ||
+        p.growth !== foot.scale ||
+        p.alpha !== foot.alpha
+      ) {
+        p.x = x;
+        p.y = y;
+        p.scale = scale;
+        p.growth = foot.scale;
+        p.alpha = foot.alpha;
+        dirty = true;
+      }
+      const held = drag?.started && drag.sid === foot.sid;
+      const lead = p.constituents?.[0] ?? p.traits;
+      p.bend = wind.update(
+        foot.x,
+        time,
+        dt,
+        !!held,
+        windSpeed,
+        lead.windResponse,
+        reduced.matches,
+      );
+      p.glow = Math.max(0, (glowUntil - now) / MERGE_GLOW_DURATION);
+    }
+    if (dirty) {
+      // Expand at unit bend once to retain the exact per-stem amplitudes and rigid vessels.
+      instances = expandInstances(
+        Array.from(plants.values(), p => ({ ...p.placement, bend: 1 })),
+        cache,
+      );
+      amplitudes = instances.map(instance => instance.bend);
+      cache.uploadDirty(press);
+      dirty = false;
+    }
+    for (let i = 0; i < instances.length; i++) {
+      const instance = instances[i]!;
+      const p = plants.get(Number(instance.id))!.placement;
+      instance.glow = p.glow ?? 0;
+      instance.bend = (p.bend ?? 0) * amplitudes[i]!;
+    }
+    for (let i = effects.length - 1; i >= 0; i--) {
+      const effect = effects[i]!;
+      tickMergeEffect(effect, dt);
+      if (!effect.active) effects.splice(i, 1);
+    }
+    const held = drag?.started ? plants.get(drag.sid) : undefined;
+    const target = held ? nearest(held) : undefined;
+    const shake = reduced.matches
+      ? 0
+      : 2 * Math.max(0, 1 - (now - shakeStart) / SHAKE_DURATION);
+    const shakeX = Math.round(shake * Math.sin(now * 0.16)),
+      shakeY = Math.round(shake * Math.cos(now * 0.13));
+    const marks = buildMarks(view, instances, {
+      time,
+      shakeX,
+      shakeY,
+      effects,
+      selectedId: props().selectedId?.toString(),
+      targetId: target?.placement.id,
+      tether:
+        held && target
+          ? {
+              x1: held.placement.x,
+              y1: held.placement.y,
+              x2: target.placement.x,
+              y2: target.placement.y,
+            }
+          : undefined,
+    });
+    frame = { instances, marks, shakeX, shakeY };
+    press.draw(frame);
+  }
+
+  function resize() {
+    const w = Math.max(1, stage.clientWidth),
+      h = Math.max(1, stage.clientHeight);
+    if (cssW === w && cssH === h && dpr === window.devicePixelRatio) return;
+    cssW = w;
+    cssH = h;
+    dpr = window.devicePixelRatio || 1;
+    setCanvasViewport(cssW, cssH);
+    const scale = Math.max(1, Math.round((dpr * plantRadius(cssH)) / 48));
+    const backingW = Math.max(1, Math.round(cssW * dpr)),
+      backingH = Math.max(1, Math.round(cssH * dpr));
+    const width = Math.max(1, Math.ceil(backingW / scale)),
+      height = Math.max(1, Math.ceil(backingH / scale));
+    ratioX = width / cssW;
+    ratioY = height / cssH;
+    view = { width, height, scale };
+    ground = generateSoilBed(width, height, BED_TOP);
+    press.resize(view, ground);
+    dirty = true;
+    draw(performance.now());
+  }
+
+  function swap(next: Press) {
+    const old = press;
+    next.canvas.className = "flower-canvas-el";
+    next.resize(view, ground);
+    cache.uploadDirty(next);
+    next.draw(frame);
+    stage.replaceChildren(next.canvas);
+    press = next;
+    old.destroy();
+  }
+  async function upgrade(retry: boolean) {
+    let candidate: Press | null = null;
+    let lost = false;
+    try {
+      candidate = await tryCreateWebGpuPress(() => {
+        lost = true;
+        if (destroyed || candidate !== press) return;
+        swap(createCanvasPress());
+        if (retry) void upgrade(false);
+      });
+      if (!candidate) return;
+      if (destroyed || lost) {
+        candidate.destroy();
+        if (retry && !destroyed) void upgrade(false);
+        return;
+      }
+      swap(candidate);
+    } catch (error) {
+      candidate?.destroy();
+      if (!destroyed) {
+        cache.uploadDirty(press);
+        console.warn("WebGPU press unavailable, keeping Canvas 2D", error);
+      }
+    }
+  }
+
+  function position(e: PointerEvent) {
+    const rect = stage.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) * cssW) / rect.width,
+      y: ((e.clientY - rect.top) * cssH) / rect.height,
+    };
+  }
+  function down(e: PointerEvent) {
+    if (drag || e.button !== 0) return;
+    const { x, y } = position(e);
+    const hit = pickInstance(
+      instances,
+      x * ratioX,
+      y * ratioY,
+      frame.shakeX,
+      frame.shakeY,
+      HIT_PAD * ratioX,
+    );
+    if (!hit) return;
+    const foot = plants.get(Number(hit.id))?.foot;
+    if (!foot) return;
+    stage.setPointerCapture(e.pointerId);
+    drag = {
+      pointer: e.pointerId,
+      sid: foot.sid,
+      started: false,
+      originX: x,
+      originY: y,
+      startX: foot.x,
+      startY: foot.y,
+      grabX: x - foot.x,
+      grabY: y - foot.y,
+    };
+    e.preventDefault();
+  }
+  function move(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const { x, y } = position(e);
+    if (!drag.started) {
+      if (Math.hypot(x - drag.originX, y - drag.originY) < DRAG_THRESHOLD)
+        return;
+      drag.started = true;
+      props().onFlowerHold?.(drag.sid, true);
+    }
+    const foot = plants.get(drag.sid)?.foot;
+    if (!foot) return;
+    // Keep the local foot current even when pointerup beats the next simulation tick.
+    foot.x = x - drag.grabX;
+    foot.y = y - drag.grabY;
+    props().onFlowerDrag?.(drag.sid, foot.x, foot.y);
+  }
+  function up(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    if (e.type !== "pointerup") {
+      cancelDrag();
+      return;
+    }
+    const { sid, started } = drag;
+    drag = null;
+    if (stage.hasPointerCapture(e.pointerId))
+      stage.releasePointerCapture(e.pointerId);
+    if (!started) {
+      props().onFlowerClick?.(sid);
+      return;
+    }
+    const source = plants.get(sid);
+    if (!source) return;
+    const target = nearest(source),
+      merge = props().onMergeDrop;
+    if (!target || !merge) {
+      props().onFlowerHold?.(sid, false);
+      props().onFlowerDragEnd?.(sid, source.foot.x, source.foot.y);
+      return;
+    }
+    const { x, y } = target.foot;
+    shakeStart = performance.now();
+    target.glowUntil = shakeStart + MERGE_GLOW_DURATION;
+    if (!reduced.matches) {
+      const tint = (p: Plant) =>
+        petalColor(p.placement.constituents?.[0] ?? p.placement.traits);
+      const reach =
+        instances.find(p => p.id === target.placement.id && p.part !== "back")
+          ?.plate.reach ?? 80;
+      effects.push(
+        createMergeEffect(
+          x * ratioX,
+          y * ratioY - reach * 0.75,
+          tint(source),
+          tint(target),
+        ),
+      );
+    }
+    // Merging bodies stay held until the simulation removes them or the merge fails.
+    merge(sid, target.foot.sid, x, y);
+  }
+
+  press.canvas.className = "flower-canvas-el";
+  stage.appendChild(press.canvas);
+  resize();
+  void upgrade(true);
+  const observer = new ResizeObserver(resize);
+  observer.observe(stage);
+  stage.addEventListener("pointerdown", down);
+  stage.addEventListener("pointermove", move);
+  stage.addEventListener("pointerup", up);
+  stage.addEventListener("pointercancel", up);
+  stage.addEventListener("lostpointercapture", up);
+  function tick(now: number) {
+    animation = requestAnimationFrame(tick);
+    if (dpr !== window.devicePixelRatio) resize();
+    else if (dirty || plants.size || effects.length) draw(now);
+    else last = now;
+  }
+  animation = requestAnimationFrame(tick);
   return {
-    hitArea: new Circle(0, 0, r * 2.5),
-    drawRing: g => g.circle(0, 0, r * 1.2 + SELECTION_RING_PAD),
+    handle,
+    destroy() {
+      destroyed = true;
+      cancelAnimationFrame(animation);
+      observer.disconnect();
+      cancelDrag();
+      stage.removeEventListener("pointerdown", down);
+      stage.removeEventListener("pointermove", move);
+      stage.removeEventListener("pointerup", up);
+      stage.removeEventListener("pointercancel", up);
+      stage.removeEventListener("lostpointercapture", up);
+      press.destroy();
+    },
   };
 }
 
 export const FlowerCanvas = forwardRef<FlowerCanvasHandle, FlowerCanvasProps>(
-  function FlowerCanvas(
-    {
-      onFlowerClick,
-      onFlowerDrag,
-      onFlowerHold,
-      onFlowerDragEnd,
-      onMergeDrop,
-      selectedId,
-    },
-    ref,
-  ) {
-    const containerRef = useRef<HTMLDivElement>(null);
-    const appRef = useRef<Application | null>(null);
-    const scenesRef = useRef<Map<number, PlacedScene>>(new Map());
-    const selectionRingRef = useRef<Graphics | null>(null);
-    const stageContainerRef = useRef<Container | null>(null);
-    const selectedIdRef = useRef(selectedId);
-    const dragRef = useRef<{
-      sid: number;
-      started: boolean;
-      originX: number;
-      originY: number;
-      /** pointer minus the plant's foot when grabbed, so the plant does not jump to the pointer */
-      grabX: number;
-      grabY: number;
-    } | null>(null);
-    /** the radius plants are drawn at, px, set from the canvas height */
-    const radiusRef = useRef(plantRadius(0));
-    /** each flower's foot on the bed this frame, canvas px */
-    const footRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-    const onFlowerClickRef = useRef(onFlowerClick);
-    const onFlowerDragRef = useRef(onFlowerDrag);
-    const onFlowerHoldRef = useRef(onFlowerHold);
-    const onFlowerDragEndRef = useRef(onFlowerDragEnd);
-    const onMergeDropRef = useRef(onMergeDrop);
-    const mergeTargetRef = useRef<{
-      dragSid: number;
-      targetSid: number;
-    } | null>(null);
-    const mergeOverlayRef = useRef<Graphics | null>(null);
-
-    // Shader filter refs
-    const mergeGlowFiltersRef = useRef<
-      Map<number, { filter: Filter; startTime: number }>
-    >(new Map());
-    const mergeEffectsRef = useRef<MergeEffectState[]>([]);
-    const mergeParticleGfxRef = useRef<Graphics | null>(null);
-    const resizeObsRef = useRef<ResizeObserver | null>(null);
-
-    // Spec map, arrangements, and cached plans
-    const specMapRef = useRef<Map<number, string>>(new Map());
-    const arrangementsRef = useRef<
-      Map<
-        number,
-        { flowers: ArrangementFlower[]; meta: ArrangementMeta | null }
-      >
-    >(new Map());
-    const planCacheRef = useRef<Map<number, CachedPlan>>(new Map());
-    const lastFrameRef = useRef(performance.now());
-    /** the stage's resting position while a merge shake runs */
-    const shakeRef = useRef<{ start: number; x: number; y: number } | null>(
-      null,
-    );
-
-    // Keep refs in sync without re-running effects
-    selectedIdRef.current = selectedId;
-    onFlowerClickRef.current = onFlowerClick;
-    onFlowerDragRef.current = onFlowerDrag;
-    onFlowerHoldRef.current = onFlowerHold;
-    onFlowerDragEndRef.current = onFlowerDragEnd;
-    onMergeDropRef.current = onMergeDrop;
-
-    /** Get or create the cached plan for a given sid; a change to that flower's spec or arrangement drops it. */
-    const getPlan = useCallback((sid: number): CachedPlan => {
-      const cached = planCacheRef.current.get(sid);
-      if (cached) return cached;
-
-      const arrangement = arrangementsRef.current.get(sid);
-      const built: CachedPlan =
-        arrangement && arrangement.flowers.length > 1
-          ? {
-              kind: "arrangement",
-              plan: createArrangementPlan(
-                arrangement.flowers,
-                arrangement.meta ?? undefined,
-              ),
-            }
-          : {
-              kind: "flower",
-              plan: createFlowerPlan(
-                specMapRef.current.get(sid) || undefined,
-                sid,
-              ),
-            };
-      planCacheRef.current.set(sid, built);
-      return built;
-    }, []);
-
-    const setSpecMap = useCallback((specs: Map<number, string>) => {
-      const previous = specMapRef.current;
-      specMapRef.current = specs;
-      [...new Set([...previous.keys(), ...specs.keys()])]
-        .filter(sid => previous.get(sid) !== specs.get(sid))
-        .map(sid => planCacheRef.current.delete(sid));
-    }, []);
-
-    const setArrangement = useCallback(
-      (
-        sid: number,
-        flowers: ArrangementFlower[],
-        meta: ArrangementMeta | null,
-      ) => {
-        const previous = arrangementsRef.current.get(sid);
-        const same =
-          previous !== undefined &&
-          JSON.stringify(previous) === JSON.stringify({ flowers, meta });
-        if (same) return;
-        arrangementsRef.current.set(sid, { flowers, meta });
-        planCacheRef.current.delete(sid);
-      },
-      [],
-    );
-
-    /** The scene showing `cached` for `sid`: reused while the plan is the same object, rebuilt and drawn once when it changes. */
-    const placeScene = useCallback(
-      (
-        app: Application,
-        stage: Container,
-        sid: number,
-        cached: CachedPlan,
-      ): PlacedScene => {
-        const scenes = scenesRef.current;
-        const existing = scenes.get(sid);
-        if (existing && existing.plan === cached) return existing;
-        if (existing) {
-          stage.removeChild(existing.scene.root);
-          existing.scene.destroy();
-        }
-        const scene = sceneFor(cached);
-        // A merge glow still fading carries over to the redrawn scene
-        const glow = mergeGlowFiltersRef.current.get(sid);
-        if (glow) scene.root.filters = [glow.filter];
-        const g = scene.flower;
-        g.eventMode = "static";
-        g.cursor = "grab";
-        g.hitArea = footprintFor(cached, radiusRef.current).hitArea;
-        g.on("pointerdown", e => {
-          const foot = footRef.current.get(sid) ?? e.global;
-          dragRef.current = {
-            sid,
-            started: false,
-            originX: e.global.x,
-            originY: e.global.y,
-            grabX: e.global.x - foot.x,
-            grabY: e.global.y - foot.y,
-          };
-          e.stopPropagation();
-        });
-        g.on("pointerup", () => {
-          g.cursor = "grab";
-        });
-        scene.draw(radiusRef.current);
-        scene.refresh(app.renderer);
-        const placed = { scene, plan: cached };
-        scenes.set(sid, placed);
-        return placed;
-      },
-      [],
-    );
-
-    const updateFlowers = useCallback(
-      (pool: FlowerRenderData[], count: number) => {
-        const stage = stageContainerRef.current;
-        const app = appRef.current;
-        if (!stage || !app) return;
-        const scenes = scenesRef.current;
-        const bed = gardenBed();
-        const radius = radiusRef.current;
-        const frameTime = performance.now();
-        const dt = Math.min(
-          MAX_FRAME_DT,
-          (frameTime - lastFrameRef.current) / 1000,
-        );
-        lastFrameRef.current = frameTime;
-
-        _activeSids.clear();
-        for (let i = 0; i < count; i++) _activeSids.add(pool[i]!.sid);
-
-        scenes.forEach(({ scene }, sid) => {
-          if (_activeSids.has(sid)) return;
-          stage.removeChild(scene.root);
-          scene.destroy();
-          scenes.delete(sid);
-          planCacheRef.current.delete(sid);
-        });
-
-        if (!selectionRingRef.current) {
-          selectionRingRef.current = new Graphics();
-          selectionRingRef.current.zIndex = OVERLAY_Z;
-          stage.addChild(selectionRingRef.current);
-        }
-        const selectionRing = selectionRingRef.current;
-        selectionRing.clear();
-
-        for (let fi = 0; fi < count; fi++) {
-          const flower = pool[fi]!;
-          const cached = getPlan(flower.sid);
-          const { scene } = placeScene(app, stage, flower.sid, cached);
-          if (!scene.root.parent) {
-            stage.addChild(scene.root);
-          }
-
-          // The plant is drawn once at the base radius; the simulation's
-          // bloom-in and wilt-out scale and alpha are transforms on the root.
-          // The simulation's position is the plant's foot on the bed: the
-          // root sits so the foot lands there, nearer plants larger and in front.
-          scene.tick(radius);
-          const scale = flower.scale * depthScale(bed, flower.y);
-          const [baseX, baseY] = cached.plan.base;
-          scene.root.position.set(
-            flower.x - baseX * radius * scale,
-            flower.y - baseY * radius * scale,
-          );
-          scene.root.zIndex = flower.y;
-          scene.root.alpha = flower.alpha;
-          scene.root.scale.set(scale);
-          footRef.current.set(flower.sid, { x: flower.x, y: flower.y });
-
-          if (selectedIdRef.current === flower.sid) {
-            const r = radius * scale;
-            selectionRing.position.copyFrom(scene.root.position);
-            footprintFor(cached, r).drawRing(selectionRing);
-            selectionRing.stroke({ color: 0xffffff, width: 2, alpha: 0.7 });
-          }
-        }
-
-        // ── Merge proximity detection (only when actively dragging) ──
-        const drag = dragRef.current;
-        let draggedFlower: FlowerRenderData | null = null;
-        if (drag?.started) {
-          for (let i = 0; i < count; i++) {
-            if (pool[i]!.sid === drag.sid) {
-              draggedFlower = pool[i]!;
-              break;
-            }
-          }
-        }
-        if (drag?.started && draggedFlower) {
-          // Single pass nearest-neighbor — no intermediate arrays
-          let nearestSid = -1;
-          let nearestDist = MERGE_RANGE * radius;
-          for (let i = 0; i < count; i++) {
-            const f = pool[i]!;
-            if (f.sid === draggedFlower.sid) continue;
-            const dist = Math.hypot(
-              f.x - draggedFlower.x,
-              f.y - draggedFlower.y,
-            );
-            if (dist < nearestDist) {
-              nearestDist = dist;
-              nearestSid = f.sid;
-            }
-          }
-
-          mergeTargetRef.current =
-            nearestSid >= 0
-              ? {
-                  dragSid: draggedFlower.sid,
-                  targetSid: nearestSid,
-                }
-              : null;
-
-          const g = scenesRef.current.get(drag.sid)?.scene.flower;
-          if (g) g.cursor = mergeTargetRef.current ? "cell" : "grabbing";
-        } else {
-          mergeTargetRef.current = null;
-        }
-
-        // ── Merge ring: shown at full strength exactly while a drop would merge ──
-
-        if (!mergeOverlayRef.current && stage) {
-          mergeOverlayRef.current = new Graphics();
-          mergeOverlayRef.current.zIndex = OVERLAY_Z;
-          stage.addChild(mergeOverlayRef.current);
-        }
-        const overlay = mergeOverlayRef.current;
-        if (overlay) {
-          overlay.clear();
-          const mt = mergeTargetRef.current;
-          if (mt) {
-            let targetFlower: FlowerRenderData | undefined;
-            for (let i = 0; i < count; i++) {
-              if (pool[i]!.sid === mt.targetSid) {
-                targetFlower = pool[i]!;
-                break;
-              }
-            }
-            if (targetFlower) {
-              const alpha = 0.8 + 0.2 * Math.sin(performance.now() / 200);
-              const ringR = radius * targetFlower.scale * 0.6 + 12;
-              // A ring lying on the bed around the target's foot
-              overlay.ellipse(
-                targetFlower.x,
-                targetFlower.y,
-                ringR,
-                ringR * GROUND_RING_TILT,
-              );
-              overlay.stroke({ color: 0xffffff, width: 2.5, alpha });
-              overlay.ellipse(
-                targetFlower.x,
-                targetFlower.y,
-                ringR + 6,
-                (ringR + 6) * GROUND_RING_TILT,
-              );
-              overlay.stroke({ color: 0xffffff, width: 1, alpha: alpha * 0.4 });
-
-              if (draggedFlower) {
-                for (let ci = 0; ci < CONNECTOR_DASH_INDICES.length; ci++) {
-                  const idx = CONNECTOR_DASH_INDICES[ci]!;
-                  const t0 = idx / CONNECTOR_SEGMENTS;
-                  const t1 = (idx + 1) / CONNECTOR_SEGMENTS;
-                  const x0 =
-                    draggedFlower.x + (targetFlower.x - draggedFlower.x) * t0;
-                  const y0 =
-                    draggedFlower.y + (targetFlower.y - draggedFlower.y) * t0;
-                  const x1 =
-                    draggedFlower.x + (targetFlower.x - draggedFlower.x) * t1;
-                  const y1 =
-                    draggedFlower.y + (targetFlower.y - draggedFlower.y) * t1;
-                  overlay.moveTo(x0, y0);
-                  overlay.lineTo(x1, y1);
-                  overlay.stroke({
-                    color: 0xc4b5fd,
-                    width: 1,
-                    alpha: alpha * 0.5,
-                  });
-                }
-              }
-            }
-          }
-        }
-
-        // ── Merge glow filter animation (fade intensity 1.0 → 0.0) ──
-        const now = performance.now();
-        mergeGlowFiltersRef.current.forEach(({ filter, startTime }, sid) => {
-          const elapsed = now - startTime;
-          if (elapsed >= MERGE_GLOW_DURATION) {
-            // Remove expired glow filter
-            const root = scenes.get(sid)?.scene.root;
-            if (root) {
-              root.filters = filterList(root.filters).filter(f => f !== filter);
-            }
-            mergeGlowFiltersRef.current.delete(sid);
-          } else {
-            // Animate intensity down
-            const intensity = 1.0 - elapsed / MERGE_GLOW_DURATION;
-            filter.resources.mergeGlowUniforms.uniforms.uIntensity = intensity;
-          }
-        });
-
-        // ── Merge particle burst rendering ──
-        if (!mergeParticleGfxRef.current && stage) {
-          mergeParticleGfxRef.current = new Graphics();
-          mergeParticleGfxRef.current.zIndex = OVERLAY_Z;
-          stage.addChild(mergeParticleGfxRef.current);
-        }
-        const particleGfx = mergeParticleGfxRef.current;
-        if (particleGfx) {
-          particleGfx.clear();
-          // In-place compaction — no intermediate arrays
-          let writeIdx = 0;
-          const effects = mergeEffectsRef.current;
-          for (let i = 0; i < effects.length; i++) {
-            const effect = effects[i]!;
-            if (!effect.active) continue;
-            tickMergeEffect(effect, dt);
-            const particles = effect.particles;
-            for (let j = 0; j < particles.length; j++) {
-              const p = particles[j]!;
-              if (p.life <= 0) continue;
-              particleGfx.circle(p.x, p.y, 3 * p.scale);
-              particleGfx.fill({ color: p.color, alpha: p.life * 0.8 });
-            }
-            effects[writeIdx++] = effect!;
-          }
-          effects.length = writeIdx;
-        }
-      },
-      [getPlan, placeScene],
-    );
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        updateFlowers,
-        setSpecMap,
-        setArrangement,
-      }),
-      [updateFlowers, setSpecMap, setArrangement],
-    );
-
-    useEffect(() => {
-      const el = containerRef.current;
-      if (!el) return;
-
-      // Increase bezier tessellation quality — default 0.5 produces jagged
-      // curves at the 70px base radius with dense botanical detail
-      GraphicsContextSystem.defaultOptions.bezierSmoothness = 0.85;
-
-      const app = new Application();
-      let destroyed = false;
-
-      void app
-        .init({
-          background: 0x000000,
-          resizeTo: el,
-          antialias: true,
-          resolution: window.devicePixelRatio,
-          autoDensity: true,
-        })
-        .then(() => {
-          if (destroyed) {
-            app.destroy(true);
-            return;
-          }
-          el.appendChild(app.canvas);
-          appRef.current = app;
-          setCanvasViewport(el.clientWidth, el.clientHeight);
-
-          // The bed sits under every plant, outside the dither that grades
-          // the plants; plants sort by how near they stand on it
-          const bedGfx = new Graphics();
-          bedGfx.eventMode = "none";
-          app.stage.addChild(bedGfx);
-          drawBed(bedGfx, gardenBed(), el.clientWidth, el.clientHeight);
-          radiusRef.current = plantRadius(el.clientHeight);
-
-          const flowerContainer = new Container({ sortableChildren: true });
-          app.stage.addChild(flowerContainer);
-          stageContainerRef.current = flowerContainer;
-
-          // Dark fantasy dither on flower layer only — keeps background clean black
-          flowerContainer.filters = [createDarkFantasyDitherFilter()];
-
-          // Stage-level drag handlers
-          app.stage.eventMode = "static";
-          app.stage.hitArea = app.screen;
-
-          // Watch for container resize (e.g., sidebar collapse)
-          const resizeObs = new ResizeObserver(() => {
-            const width = el.clientWidth;
-            const height = el.clientHeight;
-            if (width > 0 && height > 0) {
-              setCanvasViewport(width, height);
-              app.stage.hitArea = app.screen;
-              drawBed(bedGfx, gardenBed(), width, height);
-              // Plants are pictures drawn at one radius: a new size redraws them
-              const radius = plantRadius(height);
-              if (radius !== radiusRef.current) {
-                radiusRef.current = radius;
-                scenesRef.current.forEach(({ scene }) => scene.destroy());
-                scenesRef.current.clear();
-              }
-            }
-          });
-          resizeObs.observe(el);
-          resizeObsRef.current = resizeObs;
-
-          app.stage.on("pointermove", e => {
-            const drag = dragRef.current;
-            if (!drag) return;
-            const pos = e.global;
-
-            // Promote to real drag only after moving past threshold
-            if (!drag.started) {
-              const dx = pos.x - drag.originX;
-              const dy = pos.y - drag.originY;
-              if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;
-              drag.started = true;
-              onFlowerHoldRef.current?.(drag.sid, true);
-              const g = scenesRef.current.get(drag.sid)?.scene.flower;
-              if (g) g.cursor = "grabbing";
-            }
-
-            onFlowerDragRef.current?.(
-              drag.sid,
-              pos.x - drag.grabX,
-              pos.y - drag.grabY,
-            );
-          });
-
-          const handlePointerUp = () => {
-            const drag = dragRef.current;
-            if (drag) {
-              const scene = scenesRef.current.get(drag.sid)?.scene;
-              if (scene) scene.flower.cursor = "grab";
-
-              // Click (no drag) — select the flower, don't merge
-              if (!drag.started) {
-                onFlowerClickRef.current?.(drag.sid);
-                dragRef.current = null;
-                mergeTargetRef.current = null;
-                return;
-              }
-
-              const mt = mergeTargetRef.current;
-              if (mt && mt.dragSid === drag.sid) {
-                // Trigger merge glow on the target flower's whole scene: the
-                // lit plant inside is a cached texture and does not refilter.
-                const target = scenesRef.current.get(mt.targetSid)?.scene;
-                if (target) {
-                  const glowFilter = createMergeGlowFilter();
-                  target.root.filters = [
-                    ...filterList(target.root.filters),
-                    glowFilter,
-                  ];
-                  mergeGlowFiltersRef.current.set(mt.targetSid, {
-                    filter: glowFilter,
-                    startTime: performance.now(),
-                  });
-                }
-                // The burst lights the target; the arrangement is planted at its foot
-                const targetPos = target?.root.position;
-                const targetFoot = footRef.current.get(mt.targetSid);
-                if (targetPos && targetFoot) {
-                  mergeEffectsRef.current = [
-                    ...mergeEffectsRef.current,
-                    createMergeEffect(
-                      targetPos.x,
-                      targetPos.y,
-                      planColor(getPlan(drag.sid)),
-                      planColor(getPlan(mt.targetSid)),
-                    ),
-                  ];
-                  onMergeDropRef.current?.(
-                    drag.sid,
-                    mt.targetSid,
-                    targetFoot.x,
-                    targetFoot.y,
-                  );
-                }
-
-                const shakeStage = stageContainerRef.current;
-                if (shakeStage) {
-                  // A shake started during another keeps the first one's resting position.
-                  const rest = shakeRef.current ?? {
-                    x: shakeStage.position.x,
-                    y: shakeStage.position.y,
-                  };
-                  const shake = { ...rest, start: performance.now() };
-                  shakeRef.current = shake;
-                  const shakeFrame = () => {
-                    if (shakeRef.current !== shake) return;
-                    const elapsed = performance.now() - shake.start;
-                    if (elapsed < SHAKE_DURATION) {
-                      const intensity = 2 * (1 - elapsed / SHAKE_DURATION);
-                      shakeStage.position.set(
-                        shake.x + (Math.random() - 0.5) * intensity * 2,
-                        shake.y + (Math.random() - 0.5) * intensity * 2,
-                      );
-                      requestAnimationFrame(shakeFrame);
-                    } else {
-                      shakeStage.position.set(shake.x, shake.y);
-                      shakeRef.current = null;
-                    }
-                  };
-                  requestAnimationFrame(shakeFrame);
-                }
-              } else {
-                // A plant set down beside the others collides again; one set
-                // down on a merge stays passing through while it fades out
-                onFlowerHoldRef.current?.(drag.sid, false);
-                const foot = footRef.current.get(drag.sid);
-                if (foot)
-                  onFlowerDragEndRef.current?.(drag.sid, foot.x, foot.y);
-              }
-
-              dragRef.current = null;
-              mergeTargetRef.current = null;
-            }
-          };
-
-          app.stage.on("pointerup", handlePointerUp);
-          app.stage.on("pointerupoutside", handlePointerUp);
-        });
-
+  function FlowerCanvas(props, ref) {
+    const container = useRef<HTMLDivElement>(null);
+    const current = useRef(props);
+    const runtime = useRef<ReturnType<typeof mountStage> | null>(null);
+    useLayoutEffect(() => {
+      current.current = props;
+    });
+    useLayoutEffect(() => {
+      const stage = mountStage(container.current!, () => current.current);
+      runtime.current = stage;
       return () => {
-        destroyed = true;
-        resizeObsRef.current?.disconnect();
-        resizeObsRef.current = null;
-        stageContainerRef.current = null;
-        scenesRef.current.forEach(({ scene }) => scene.destroy());
-        scenesRef.current.clear();
-        selectionRingRef.current = null;
-        planCacheRef.current.clear();
-        mergeOverlayRef.current = null;
-        mergeParticleGfxRef.current = null;
-        mergeGlowFiltersRef.current.clear();
-        mergeEffectsRef.current = [];
-        if (appRef.current) {
-          appRef.current.destroy(true);
-          appRef.current = null;
-        }
+        runtime.current = null;
+        stage.destroy();
       };
     }, []);
-
+    useImperativeHandle(ref, () => runtime.current!.handle, []);
     return (
       <div
-        ref={containerRef}
-        style={{ width: "100%", height: "100%", overflow: "hidden" }}
+        className="flower-canvas-stage"
+        role="region"
+        aria-label="Flower garden bed. Use the Stems panel to inspect, combine, or remove flowers with a keyboard."
+        ref={container}
       />
     );
   },
