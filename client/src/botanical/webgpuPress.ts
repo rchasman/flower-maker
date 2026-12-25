@@ -1,4 +1,8 @@
 import { getGpu } from "../gpu/gpu.ts";
+import { ARCHIVAL_LIGHT } from "./lighting.ts";
+import { composeFrame, engravedPlate } from "./canvasPress.ts";
+import { instanceBounds } from "./placement.ts";
+import { swayOffset } from "./wind.ts";
 import { NOISE } from "./noise.ts";
 import { CAPACITY } from "./plates.ts";
 import { TILE_W, TILE_H, ROOT_X, ROOT_Y } from "./bake.ts";
@@ -98,23 +102,28 @@ export async function tryCreateWebGpuPress(
       size,
       usage: usage | GPUBufferUsage.COPY_DST,
     });
-  const { params, plates, ramps, noise, initialPlants } = allocate(() => {
-    context.configure({ device, format, alphaMode: "opaque" });
-    const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
-    const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
-      ramps = buffer("Pigments", CAPACITY * 32 * 4);
-    const noise = buffer("Stipple", 4096 * 4);
-    device.queue.writeBuffer(noise, 0, Uint32Array.from(NOISE));
-    return {
-      params,
-      plates,
-      ramps,
-      noise,
-      initialPlants: buffer("Plants", 48 * CAPACITY),
-    };
-  });
+  const { params, light, plates, ramps, noise, initialPlants } = allocate(
+    () => {
+      context.configure({ device, format, alphaMode: "opaque" });
+      const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
+      const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
+        ramps = buffer("Pigments", CAPACITY * 32 * 4);
+      const noise = buffer("Stipple", 4096 * 4);
+      device.queue.writeBuffer(noise, 0, Uint32Array.from(NOISE));
+      return {
+        params,
+        light: buffer("Light", 32, GPUBufferUsage.UNIFORM),
+        plates,
+        ramps,
+        noise,
+        initialPlants: buffer("Plants", 1024 * CAPACITY),
+      };
+    },
+  );
   let plants = initialPlants,
-    words = new ArrayBuffer(plants.size);
+    words = new Int32Array(plants.size / 4);
+  let soil: Uint32Array;
+  const seeds: (number | undefined)[] = [];
   let marks: GPUBuffer,
     ground: GPUBuffer,
     visibility: GPUBuffer,
@@ -138,7 +147,7 @@ export async function tryCreateWebGpuPress(
       noise,
       marks,
     ].map(buffer => ({ buffer }));
-    bindings.push(image);
+    bindings.push(image, { buffer: light });
     const group = (pipeline: GPUComputePipeline, indices: number[]) =>
       device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
@@ -148,7 +157,7 @@ export async function tryCreateWebGpuPress(
         })),
       });
     splatGroup = group(splat, [0, 1, 3, 4, 6]);
-    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8]);
+    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9]);
     stampGroup = group(stamp, [0, 4, 7, 8]);
     blitGroup = device.createBindGroup({
       layout: blit.getBindGroupLayout(0),
@@ -171,6 +180,7 @@ export async function tryCreateWebGpuPress(
       allocate(() => {
         releaseView();
         view = next;
+        soil = bed;
         const { width, height } = view,
           n = width * height;
         scale = Math.max(1, Math.round(view.scale ?? 1));
@@ -191,20 +201,17 @@ export async function tryCreateWebGpuPress(
           size: [width, height],
           format: "rgba8unorm",
           usage:
-            GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+            GPUTextureUsage.STORAGE_BINDING |
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.COPY_DST,
         });
         bind();
       });
     },
     upload(tile, plate) {
-      const { texels, ramps: inks } = plate;
-      device.queue.writeBuffer(
-        plates,
-        tile * TILE_W * TILE_H * 4,
-        texels.buffer,
-        texels.byteOffset,
-        texels.byteLength,
-      );
+      // Engraving also needs the instance seed, supplied at draw time.
+      seeds[tile] = undefined;
+      const inks = plate.ramps;
       device.queue.writeBuffer(
         ramps,
         tile * 128,
@@ -216,32 +223,68 @@ export async function tryCreateWebGpuPress(
     draw(frame) {
       const { width, height } = view,
         { instances, marks: points = [], shakeX = 0, shakeY = 0 } = frame;
-      if (instances.length * 48 > plants.size) {
+      const uniform = frame.light ?? ARCHIVAL_LIGHT;
+      device.queue.writeBuffer(
+        light,
+        0,
+        uniform.buffer,
+        uniform.byteOffset,
+        uniform.byteLength,
+      );
+      // Geometry is sampled on the CPU once per column and row, not per pixel.
+      // This preserves the same half-pixel decisions for scale and wind on all GPUs.
+      const headers = 11 * instances.length;
+      const bounds = instances.map(instanceBounds);
+      let size = headers,
+        maxWidth = 1,
+        maxHeight = 1;
+      for (const { left, top, right, bottom } of bounds) {
+        size += Math.max(0, right - left) + 2 * Math.max(0, bottom - top);
+        maxWidth = Math.max(maxWidth, right - left);
+        maxHeight = Math.max(maxHeight, bottom - top);
+      }
+      if (size > words.length)
         allocate(() => {
           plants.destroy();
-          plants = buffer("Plants", instances.length * 48);
-          words = new ArrayBuffer(plants.size);
+          words = new Int32Array(size * 2);
+          plants = buffer("Plants", words.byteLength);
           bind();
         });
-      }
-      const integers = new Int32Array(words),
-        floats = new Float32Array(words);
-      let maxGrowth = 1;
-      for (let i = 0; i < instances.length; i++) {
+      const overflow = instances.some(p => p.tile < 0);
+      let cursor = headers;
+      for (let i = 0; !overflow && i < instances.length; i++) {
         const p = instances[i]!,
-          k = 12 * i;
-        integers[k] = p.footX + Math.round(shakeX);
-        integers[k + 1] = p.footY + Math.round(shakeY);
-        integers[k + 2] = p.tile;
-        integers[k + 3] = p.seed;
-        floats[k + 4] = p.growth;
-        floats[k + 5] = p.bend;
-        floats[k + 6] = p.plate.reach;
-        floats[k + 7] = p.alpha;
-        floats[k + 8] = p.glow;
-        integers[k + 10] = Math.ceil((ROOT_X + 0.5) * p.growth);
-        integers[k + 11] = Math.ceil((ROOT_Y + 0.5) * p.growth);
-        maxGrowth = Math.max(maxGrowth, p.growth);
+          k = 11 * i;
+        const { left, top, right, bottom } = bounds[i]!;
+        const { tile, seed, growth, plate } = p;
+        words[k + 6] = 0;
+        if (growth <= 0 || p.alpha <= 0 || right <= left || bottom <= top)
+          continue;
+        if (seeds[tile] !== seed) {
+          device.queue.writeBuffer(
+            plates,
+            tile * TILE_W * TILE_H * 4,
+            engravedPlate(plate, seed),
+          );
+          seeds[tile] = seed;
+        }
+        words[k] = p.footX + Math.round(shakeX);
+        words[k + 1] = p.footY + Math.round(shakeY);
+        words[k + 2] = tile;
+        words[k + 3] = seed;
+        words[k + 4] = left;
+        words[k + 5] = top;
+        words[k + 6] = right - left;
+        words[k + 7] = bottom - top;
+        words[k + 8] = cursor;
+        words[k + 9] = Math.ceil(p.alpha * 256 - 0.5);
+        words[k + 10] = Math.ceil(p.glow * 0.38 * 256 - 0.5);
+        for (let u = left; u < right; u++)
+          words[cursor++] = ROOT_X + Math.floor(u / growth + 0.5);
+        for (let v = top; v < bottom; v++) {
+          words[cursor++] = ROOT_Y + Math.floor(v / growth + 0.5);
+          words[cursor++] = swayOffset(p.bend, plate.reach * growth, -v);
+        }
       }
       const markCount = Math.min(points.length, markData.length / 2);
       for (let i = 0; i < markCount; i++) {
@@ -254,8 +297,8 @@ export async function tryCreateWebGpuPress(
         0,
         Uint32Array.of(width, height, markCount, scale),
       );
-      if (instances.length)
-        device.queue.writeBuffer(plants, 0, words, 0, instances.length * 48);
+      if (instances.length && !overflow)
+        device.queue.writeBuffer(plants, 0, words, 0, cursor);
       if (markCount)
         device.queue.writeBuffer(marks, 0, markData, 0, markCount * 2);
       const encoder = device.createCommandEncoder();
@@ -273,16 +316,35 @@ export async function tryCreateWebGpuPress(
         pass.dispatchWorkgroups(x, y, z);
         pass.end();
       }
-      if (instances.length)
-        run(
-          splat,
-          splatGroup,
-          Math.ceil((TILE_W * maxGrowth + 2) / 8),
-          Math.ceil((TILE_H * maxGrowth + 2) / 8),
-          instances.length,
+      if (overflow) {
+        // A frame with more unique plates than GPU slots still renders in full.
+        const pixels = new Uint32Array(width * height);
+        composeFrame(
+          pixels,
+          new Uint32Array(pixels.length),
+          view,
+          soil,
+          [],
+          frame,
         );
-      run(resolve, resolveGroup, Math.ceil(width / 8), Math.ceil(height / 8));
-      if (markCount) run(stamp, stampGroup, Math.ceil(markCount / 64));
+        device.queue.writeTexture(
+          { texture: resolved },
+          pixels,
+          { bytesPerRow: width * 4 },
+          [width, height],
+        );
+      } else {
+        if (instances.length)
+          run(
+            splat,
+            splatGroup,
+            Math.ceil(maxWidth / 8),
+            Math.ceil(maxHeight / 8),
+            instances.length,
+          );
+        run(resolve, resolveGroup, Math.ceil(width / 8), Math.ceil(height / 8));
+        if (markCount) run(stamp, stampGroup, Math.ceil(markCount / 64));
+      }
       const pass = encoder.beginRenderPass({
         colorAttachments: [
           {
@@ -301,7 +363,8 @@ export async function tryCreateWebGpuPress(
     destroy() {
       alive = false;
       releaseView();
-      for (const b of [params, plates, ramps, noise, plants]) b.destroy();
+      for (const b of [params, light, plates, ramps, noise, plants])
+        b.destroy();
       context.unconfigure();
       canvas.remove();
     },

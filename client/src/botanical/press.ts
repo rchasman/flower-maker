@@ -1,4 +1,5 @@
 import type { Plate } from "./bake.ts";
+import type { LightUniform } from "./lighting.ts";
 import type { MarkPixel } from "./marks.ts";
 import type { Instance } from "./placement.ts";
 export interface PressView {
@@ -11,6 +12,7 @@ export interface PressFrame {
   marks?: readonly MarkPixel[];
   shakeX?: number;
   shakeY?: number;
+  light?: LightUniform;
 }
 export interface Press {
   readonly kind: "webgpu" | "canvas";

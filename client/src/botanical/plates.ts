@@ -31,6 +31,11 @@ export class PlateCache {
     this.entries.set(key, result);
     return result;
   }
+  // More than CAPACITY distinct plates in one frame can retire a slot that
+  // an earlier instance still references. Keep its exact frame-local plate.
+  isResident(slot: SlottedPlate) {
+    return this.plates[slot.tile] === slot.plate;
+  }
   plant(t: PlantTraits, scale = 1, fanLean = 0, suppressBasal = false) {
     return this.get(traitsCacheKey(t, scale, fanLean, suppressBasal), () =>
       bakePlant(t, { scale, fanLean, suppressBasal }),

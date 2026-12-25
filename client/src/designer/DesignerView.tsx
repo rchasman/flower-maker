@@ -6,6 +6,11 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  loadLightMode,
+  saveLightMode,
+  type LightMode,
+} from "../botanical/lighting.ts";
 import { useFlowerGrowth } from "../ai/useFlowerGrowth.ts";
 import {
   loadWindPreset,
@@ -83,6 +88,7 @@ export function DesignerView({
     ),
   );
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const [lightMode, setLightMode] = useState<LightMode>(loadLightMode);
   const [windPreset, setWindPreset] = useState<WindPreset>(loadWindPreset);
 
   const simRef = useRef<GardenSim | null>(null);
@@ -106,9 +112,13 @@ export function DesignerView({
     dispatchDrawer({ type: "syncSessions", sids: ownSessionIds });
   }, [ownSessionIds]);
 
-  const handleSpecMapChange = useCallback((map: Map<number, string>) => {
-    canvasRef.current?.setSpecMap(map);
-  }, []);
+  const handleSpecMapChange = useCallback(
+    (map: Map<number, string>, ontogeny?: ReadonlyMap<number, number>) => {
+      if (ontogeny) canvasRef.current?.setOntogeny(ontogeny);
+      canvasRef.current?.setSpecMap(map);
+    },
+    [],
+  );
 
   const {
     growths,
@@ -146,6 +156,11 @@ export function DesignerView({
       ),
     [ownSessions],
   );
+
+  const handleLightChange = useCallback((next: LightMode) => {
+    setLightMode(next);
+    saveLightMode(next);
+  }, []);
 
   const handleWindChange = useCallback((next: WindPreset) => {
     setWindPreset(next);
@@ -452,6 +467,7 @@ export function DesignerView({
         <div ref={stageRef} className="app-view" tabIndex={-1}>
           <FlowerCanvas
             ref={canvasRef}
+            lightMode={lightMode}
             selectedId={drawer.selectedId}
             windSpeed={WIND_SPEEDS[windPreset]}
             onFlowerClick={handleFlowerClick}
@@ -465,6 +481,8 @@ export function DesignerView({
       drawer={drawerNode}
       field={
         <FieldBar
+          lightMode={lightMode}
+          onLightChange={handleLightChange}
           windPreset={windPreset}
           onWindChange={handleWindChange}
           stemCount={stemCount}

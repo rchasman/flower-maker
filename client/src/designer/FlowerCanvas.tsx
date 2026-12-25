@@ -7,6 +7,7 @@ import {
 import { generateSoilBed } from "../botanical/bed.ts";
 import { createCanvasPress } from "../botanical/canvasPress.ts";
 import { unpackRgb } from "../botanical/inks.ts";
+import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
@@ -18,7 +19,11 @@ import {
 } from "../botanical/placement.ts";
 import { PlateCache } from "../botanical/plates.ts";
 import type { Press, PressFrame, PressView } from "../botanical/press.ts";
-import { parsePlantTraits, type PlantTraits } from "../botanical/traits.ts";
+import {
+  atOnto,
+  parsePlantTraits,
+  type PlantTraits,
+} from "../botanical/traits.ts";
 import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
 import { WindState } from "../botanical/wind.ts";
 import { BED_TOP, bouquet, plantRadius } from "../canvas/garden.ts";
@@ -37,6 +42,7 @@ import type { FlowerRenderData } from "../wasm/loop.ts";
 type RenderFlower = FlowerRenderData;
 export interface FlowerCanvasHandle {
   updateFlowers(pool: readonly RenderFlower[], count: number): void;
+  setOntogeny(targets: ReadonlyMap<number, number>): void;
   setSpecMap(specs: Map<number, string>): void;
   setArrangement(
     sid: number,
@@ -47,6 +53,7 @@ export interface FlowerCanvasHandle {
 export interface FlowerCanvasProps {
   selectedId: number | null;
   windSpeed?: number;
+  lightMode?: LightMode;
   onFlowerClick?: (sid: number) => void;
   onFlowerDrag?: (sid: number, x: number, y: number) => void;
   onFlowerHold?: (sid: number, held: boolean) => void;
@@ -77,6 +84,10 @@ type Drag = {
   grabY: number;
 };
 type Plant = {
+  base: PlantTraits;
+  onto: number;
+  bucket: number;
+  resolved: boolean;
   foot: RenderFlower;
   placement: Placement;
   wind: WindState;
@@ -98,6 +109,10 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   >();
   const effects: MergeEffectState[] = [];
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let targets: ReadonlyMap<number, number> = new Map();
+  let lightMode = props().lightMode ?? "archival";
+  let pointer: { x: number; y: number } | undefined;
+  const pending = new Set<Plant>();
   let specs = new Map<number, string>();
   let drag: Drag | null = null;
   let revision = 0,
@@ -149,14 +164,22 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           existing.seen = revision;
           continue;
         }
-        const traits = parsePlantTraits(specs.get(sid), sid);
+        const base = parsePlantTraits(specs.get(sid), sid);
+        const target = targets.get(sid);
+        const resolved = target !== undefined || specs.has(sid);
+        const onto = target === undefined && specs.has(sid) ? 1 : 0.04;
+        const bucket = Math.round(onto * 128);
         plants.set(sid, {
+          base,
+          onto,
+          bucket,
+          resolved,
           foot: { ...f },
           placement: {
             id: String(sid),
             x: roundFoot(f.x * ratioX),
             y: roundFoot(f.y * ratioY),
-            traits,
+            traits: atOnto(base, bucket / 128),
             ...arrangements.get(sid),
           },
           wind: new WindState(f.x),
@@ -167,18 +190,32 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       }
       for (const [sid, p] of plants) {
         if (p.seen === revision) continue;
+        pending.delete(p);
         plants.delete(sid);
         if (drag?.sid === sid) cancelDrag();
         arrangements.delete(sid);
         dirty = true;
       }
     },
+    setOntogeny(next) {
+      targets = next;
+      for (const sid of targets.keys()) {
+        const p = plants.get(sid);
+        if (p) p.resolved = true;
+      }
+    },
     setSpecMap(next) {
       for (const [sid, p] of plants) {
         const spec = next.get(sid);
         if (spec === specs.get(sid)) continue;
-        p.placement.traits = parsePlantTraits(spec, sid, p.placement.traits);
-        dirty = true;
+        p.base = parsePlantTraits(spec, sid, p.base);
+        if (!p.resolved && spec !== undefined && !targets.has(sid)) {
+          p.onto = 1;
+          p.resolved = true;
+          p.bucket = 128;
+          p.placement.traits = atOnto(p.base, 1);
+          dirty = true;
+        } else pending.add(p);
       }
       specs = new Map(next);
     },
@@ -221,7 +258,32 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     windSpeed += (speed - windSpeed) * (1 - Math.exp(-dt * 5));
     if (Math.abs(speed - windSpeed) < 0.001) windSpeed = speed;
     const bed = gardenBed();
-    for (const { foot, placement: p, wind, glowUntil } of plants.values()) {
+    const ease = 1 - Math.exp(-dt * 2.5);
+    for (const [sid, plant] of plants) {
+      const goal = targets.get(sid) ?? (plant.resolved ? 1 : 0.04);
+      const gap = goal - plant.onto;
+      if (reduced.matches || Math.abs(gap) < 0.0001) plant.onto = goal;
+      else
+        plant.onto +=
+          Math.sign(gap) * Math.min(Math.abs(gap) * ease, dt * 0.28);
+      if (Math.round(plant.onto * 128) !== plant.bucket) pending.add(plant);
+    }
+    // FIFO keeps later stems moving even when the first four stream continuously.
+    let remaining = 4;
+    for (const plant of pending) {
+      pending.delete(plant);
+      plant.bucket = Math.round(plant.onto * 128);
+      plant.placement.traits = atOnto(plant.base, plant.bucket / 128);
+      dirty = true;
+      if (--remaining === 0) break;
+    }
+    for (const {
+      foot,
+      placement: p,
+      wind,
+      glowUntil,
+      onto,
+    } of plants.values()) {
       const x = roundFoot(foot.x * ratioX, p.x),
         y = roundFoot(foot.y * ratioY, p.y);
       const scale = depthScale(bed, foot.y, p.scale);
@@ -250,6 +312,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         lead.windResponse,
         reduced.matches,
       );
+      p.bend *= 0.15 + 0.85 * onto;
       p.glow = Math.max(0, (glowUntil - now) / MERGE_GLOW_DURATION);
     }
     if (dirty) {
@@ -297,7 +360,17 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             }
           : undefined,
     });
-    frame = { instances, marks, shakeX, shakeY };
+    lightMode = props().lightMode ?? "archival";
+    const { width, height } = view;
+    const light = packLightUniform({
+      mode: lightMode,
+      time,
+      width,
+      height,
+      pointerX: Math.round(pointer ? pointer.x * ratioX : width / 2),
+      pointerY: Math.round(pointer ? pointer.y * ratioY : height / 2),
+    });
+    frame = { instances, marks, shakeX, shakeY, light };
     press.draw(frame);
   }
 
@@ -368,7 +441,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   }
   function down(e: PointerEvent) {
     if (drag || e.button !== 0) return;
-    const { x, y } = position(e);
+    pointer = position(e);
+    const { x, y } = pointer;
     const hit = pickInstance(
       instances,
       x * ratioX,
@@ -395,8 +469,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     e.preventDefault();
   }
   function move(e: PointerEvent) {
+    pointer = position(e);
     if (!drag || e.pointerId !== drag.pointer) return;
-    const { x, y } = position(e);
+    const { x, y } = pointer;
     if (!drag.started) {
       if (Math.hypot(x - drag.originX, y - drag.originY) < DRAG_THRESHOLD)
         return;
@@ -469,7 +544,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   function tick(now: number) {
     animation = requestAnimationFrame(tick);
     if (dpr !== window.devicePixelRatio) resize();
-    else if (dirty || plants.size || effects.length) draw(now);
+    else if (
+      dirty ||
+      plants.size ||
+      effects.length ||
+      lightMode !== (props().lightMode ?? "archival") ||
+      (lightMode !== "archival" && lightMode !== "backlight")
+    )
+      draw(now);
     else last = now;
   }
   animation = requestAnimationFrame(tick);
