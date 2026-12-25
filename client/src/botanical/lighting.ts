@@ -210,3 +210,32 @@ export function groundLight(
   }
   return c;
 }
+/** Tint aura and particle marks under atmospheric light modes without altering UI rings or tethers. */
+export function markLight(
+  c: number,
+  x: number,
+  y: number,
+  light?: LightUniform,
+): number {
+  if (!light) return c;
+  const mode = light[0]!;
+  if (mode === 0) return c;
+  if (mode === 1) return mixInk(c, PALETTE[13]!, 28);
+  if (mode === 2) {
+    const beam = beamAt(x, y, light);
+    return mixInk(c, PALETTE[13]!, beam >> 2);
+  }
+  if (mode === 3) {
+    const fall = lanternAt(x, y, light);
+    const darkened = mixInk(c, PALETTE[0]!, Math.max(0, 128 - (fall >> 1)));
+    return mixInk(darkened, PALETTE[13]!, fall >> 2);
+  }
+  if (mode === 4) {
+    return mixInk(c, PALETTE[25]!, 96 + (shimmer(y, light) >> 1));
+  }
+  if (mode === 5) {
+    const dimmed = mixInk(c, PALETTE[0]!, 96);
+    return mixInk(dimmed, PALETTE[17]!, 72);
+  }
+  return c;
+}

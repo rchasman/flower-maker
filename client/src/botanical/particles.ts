@@ -1,257 +1,262 @@
+import { PARTICLE_KINDS, type ParticleKind } from "../data/flower-enums.ts";
+import { appendMistMarks, tinted } from "./auras.ts";
+import { discharge, onPlate, type Ramp } from "./fields.ts";
 import { PALETTE } from "./inks.ts";
 import type { Plot } from "./marks.ts";
-import { grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
-import { dna01, fract, ROOT_X, ROOT_Y, tau } from "./raster.ts";
+import { clamp, dna01, fract, hash, ROOT_X, ROOT_Y, tau } from "./raster.ts";
+import { getSilhouette } from "./silhouette.ts";
 import { swayOffset } from "./wind.ts";
 
+type Kind = ParticleKind | "Ash" | "Mist" | "Dew";
+const kinds: readonly Kind[] = [...PARTICLE_KINDS, "Ash", "Mist", "Dew"];
+interface Motion {
+  count: number;
+  period: number;
+  response: number;
+  inks: Ramp;
+}
+const motions: Record<
+  Exclude<Kind, "Lightning" | "Mist" | "FallingPetals">,
+  Motion
+> = {
+  Butterflies: { count: 2, period: 8, response: 0.8, inks: [13, 20, 22, 23] },
+  Firefly: { count: 4, period: 3.5, response: 0.8, inks: [12, 13, 8, 11] },
+  Embers: { count: 6, period: 2.9, response: 1.3, inks: [13, 14, 17, 19] },
+  Snowflakes: { count: 7, period: 11.5, response: 1.4, inks: [12, 24, 25, 26] },
+  Bubbles: { count: 3, period: 5, response: 1.2, inks: [12, 24, 25, 7] },
+  Sparkle: { count: 5, period: 2.4, response: 1, inks: [12, 13, 14, 15] },
+  Stardust: { count: 8, period: 7, response: 0.7, inks: [12, 24, 25, 27] },
+  Pollen: { count: 8, period: 4.3, response: 1.5, inks: [13, 14, 15, 19] },
+  Spores: { count: 8, period: 8, response: 1.5, inks: [8, 9, 10, 11] },
+  Motes: { count: 6, period: 10, response: 0.7, inks: [5, 4, 3, 2] },
+  Raindrops: { count: 5, period: 1.65, response: 0.8, inks: [24, 25, 26, 27] },
+  Seeds: { count: 5, period: 5.6, response: 1.6, inks: [13, 14, 15, 3] },
+  Ash: { count: 6, period: 7, response: 1.4, inks: [5, 4, 3, 2] },
+  Dew: { count: 4, period: 6, response: 1, inks: [12, 24, 25, 7] },
+};
 const gold = PALETTE[13]!,
-  green = PALETTE[8]!,
-  white = PALETTE[12]!,
-  silver = PALETTE[24]!;
-
-function star(put: Plot, x: number, y: number, ink: number, size: number) {
-  for (let k = 1; k <= size; k++) {
-    put(x + k, y, ink);
-    put(x - k, y, ink);
-    put(x, y + k, ink);
-    put(x, y - k, ink);
-  }
-  put(x, y, size ? white : ink);
+  green = PALETTE[8]!;
+function cross(put: Plot, x: number, y: number, ink: number, behind: boolean) {
+  put(x - 1, y, ink, behind);
+  put(x + 1, y, ink, behind);
+  put(x, y - 1, ink, behind);
+  put(x, y + 1, ink, behind);
 }
-
-// Find a droplet's attachment point on the outer edge of an occupied plate row.
-function edge(p: Instance, height: number, side: number) {
-  const { plate, growth } = p;
-  const up = Math.round(height * plate.reach),
-    row = (ROOT_Y - up) * plate.width;
-  let col = side > 0 ? plate.bounds.maxX : plate.bounds.minX;
-  while (
-    col >= plate.bounds.minX &&
-    col <= plate.bounds.maxX &&
-    !plate.texels[row + col]
-  )
-    col -= side;
-  if (col < plate.bounds.minX || col > plate.bounds.maxX) col = ROOT_X;
-  return (
-    p.footX +
-    (col - ROOT_X) * growth +
-    swayOffset(p.bend, plate.reach * growth, up * growth)
-  );
-}
-
-export function drawParticles(p: Instance, time: number, put: Plot) {
-  const { ambience, seed, bend, footX, footY, plate } = p;
-  const reach = plate.reach * p.growth,
-    cx = footX + bend,
-    cy = footY - reach * 0.78;
-  if (p.onto !== undefined && p.onto < 0.99) {
-    for (let i = 0; i < 8; i++) {
-      const f = fract(time * 0.42 + i / 8 + dna01(seed, 12));
-      const x =
-        footX +
-        swayOffset(bend, reach, f * reach) +
-        Math.sin(f * 8 + i * 2.4) * 6;
-      put(x, footY - reach * f, i % 3 ? green : gold);
-    }
-  }
-  if (!ambience) return;
-  for (const [slot, kind] of ambience.particles.entries()) {
-    const tint = ambience.particleColors[slot],
-      salt = seed + slot * 113;
-    const offset = dna01(salt, 27);
-    let count = 6;
-    if (kind === "Butterflies") count = 3;
-    if (kind === "Pollen" || kind === "Spores") count = 12;
-    for (let i = 0; i < count; i++) {
-      const n = dna01(salt, i),
-        side = i % 2 ? 1 : -1;
-      const a = (offset + i / count) * tau,
-        wave = Math.sin(time * 2 + a);
-      const f = fract(offset + i / count + time * 0.21);
-      const drift = (n - 0.5) * 50 + bend * f * 1.4;
-      switch (kind) {
-        case "Butterflies": {
-          const angle = a + time * 0.94;
-          const x = cx + Math.sin(angle) * (26 + 10 * n),
-            y = cy + Math.sin(2 * angle) * 13 - 11 + 4 * wave;
-          const flap = Math.sin(time * 12 + i);
+export function appendParticleMarks(put: Plot, p: Instance, time: number) {
+  const { ambience, plate, growth } = p;
+  if (!ambience?.particles.length) return;
+  const shape = getSilhouette(plate),
+    { crown: c, crownEdge } = shape,
+    b = plate.bounds;
+  let emitted = 0;
+  for (const [slot, name] of ambience.particles.entries()) {
+    const kind = kinds.find(k => k === name);
+    if (!kind) continue;
+    const seed = hash(p.seed + slot * 113);
+    const tint = ambience.particleColors[slot] ?? plate.ramps[8]!;
+    if (kind === "Mist") {
+      appendMistMarks(put, p, time, tint);
+      emitted++;
+    } else if (kind === "Lightning") {
+      discharge(onPlate(put, p), shape, seed, time, kind, emitted % 2 === 1);
+      emitted++;
+    } else {
+      const motion =
+        kind === "FallingPetals"
+          ? { count: 3, period: 6, response: 1.2 }
+          : motions[kind];
+      const ramp =
+        kind === "FallingPetals"
+          ? plate.ramps.subarray(8, 12)
+          : tinted(motions[kind].inks, tint);
+      let count = motion.count;
+      if (kind === "Butterflies" && seed % 2) count = 1;
+      for (let i = 0; i < count && emitted < 14; i++) {
+        const behind = emitted++ % 2 === 1;
+        const id = hash(seed + i),
+          period = motion.period * (0.8 + 0.4 * dna01(id, 23));
+        const phase = time / period + dna01(id, 41),
+          life = fract(phase);
+        const cycle = hash(id ^ Math.imul(Math.floor(phase), 2654435761));
+        const random = dna01(cycle, 7),
+          side = cycle & 1 ? 1 : -1;
+        const edge = crownEdge[cycle % crownEdge.length];
+        if (!edge) continue;
+        const age = life * period,
+          angle = tau * (random + life),
+          wave = Math.sin(angle * 2);
+        const fade = clamp(Math.min(life / 0.12, (1 - life) / 0.2));
+        if (fade < 0.08) continue;
+        let energy = fade,
+          lx = edge.x,
+          ly = edge.y;
+        const span = b.maxX - b.minX + 24;
+        const drift = b.minX - 12 + random * span;
+        switch (kind) {
+          case "Butterflies":
+            lx = c.cx + (c.halfW + 12) * Math.cos(angle);
+            ly = c.minY + 12 * wave + 3 * Math.sin(age * 4);
+            break;
+          case "Firefly": {
+            const pulse = Math.abs(age - period / 2);
+            if (pulse >= 0.25) continue;
+            energy = 1 - pulse * 4;
+            lx = c.cx + (c.halfW + 15) * Math.cos(angle * 0.55);
+            ly = c.cy + wave * 18;
+            break;
+          }
+          case "FallingPetals": {
+            const fall = clamp(life / 0.85);
+            lx += fall * (side * 14 + 9 * Math.sin(fall * 11 + random * tau));
+            ly += (ROOT_Y - ly) * fall;
+            break;
+          }
+          case "Embers":
+            lx += life * (side * 12 + wave * 5);
+            ly -= life * (28 + 23 * random);
+            energy *= 1 - life;
+            break;
+          case "Snowflakes":
+          case "Ash":
+            lx = drift + wave * 6;
+            ly = b.minY - 24 + life * (ROOT_Y - b.minY + 24);
+            break;
+          case "Bubbles":
+            lx = drift + wave * 3;
+            ly = ROOT_Y - life * (ROOT_Y - b.minY + 9);
+            break;
+          case "Sparkle":
+          case "Dew": {
+            const [nx, ny] = shape.gradient(lx, ly);
+            lx += nx * 2;
+            ly += ny * 2;
+            if (kind === "Dew")
+              ly += (ROOT_Y - ly) * clamp((life - 0.6) / 0.4) ** 2;
+            else energy *= Math.sin(Math.PI * life);
+            break;
+          }
+          case "Stardust":
+            lx = c.cx + (c.halfW + 14) * Math.cos(angle);
+            ly = c.cy + (c.height / 2 + 12) * Math.sin(angle);
+            break;
+          case "Pollen":
+            lx +=
+              life *
+              ((clamp(p.bend / 3, -1, 1) + side * 0.24) * (10 + random * 21) +
+                wave * 4);
+            ly -= life * (7 + random * 14) + Math.sin(life * 5) * 3;
+            break;
+          case "Spores":
+            lx = drift + wave * 4;
+            ly = ROOT_Y - life * (35 + random * 22);
+            break;
+          case "Motes":
+            lx = drift + wave * 3;
+            ly = ROOT_Y - 8 - life * (ROOT_Y - b.minY);
+            break;
+          case "Raindrops":
+            lx = drift - life * 13;
+            ly = b.minY - 18 + clamp(life / 0.9) * (ROOT_Y - b.minY + 18);
+            break;
+          case "Seeds":
+            lx += life * (side * 19 + wave * 4);
+            ly += (ROOT_Y - ly) * life - 15 * Math.sin(life * Math.PI);
+            break;
+        }
+        const heightFrac = clamp((ROOT_Y - ly) / Math.max(1, plate.reach));
+        const x =
+          p.footX +
+          (lx - ROOT_X) * growth +
+          p.bend * heightFrac * motion.response;
+        const y = p.footY + (ly - ROOT_Y) * growth;
+        const step = Math.min(3, Math.floor((1 - energy) * 4)),
+          ink = ramp[step]!,
+          dim = ramp[Math.min(3, step + 1)]!;
+        const dot = (dx: number, dy: number, color = ink) =>
+          put(x + dx, y + dy, color, behind);
+        if (kind === "Bubbles") {
+          if (life > 0.87) {
+            dot(-2, -1);
+            dot(0, -2);
+            dot(2, 0);
+          } else {
+            const size = life > 0.46 ? 2 : 1;
+            dot(-1, 0);
+            dot(0, -1);
+            dot(1, -1, dim);
+            dot(size, 1, dim);
+            dot(0, size, dim);
+          }
+          continue;
+        }
+        if (kind === "Raindrops" && life > 0.9) {
+          dot(-1, 0);
+          dot(1, -1);
+          continue;
+        }
+        dot(0, 0);
+        if (kind === "Butterflies") {
+          const wing = 1 + Math.abs(2 - (Math.floor(age * 10) % 4));
           for (const s of [-1, 1]) {
-            put(x + s, y, tint ?? plate.ramps[8]!);
-            put(x + s, y + 1, plate.ramps[10]!);
-            if (flap > -0.4) {
-              put(x + 2 * s, y, tint ?? plate.ramps[9]!);
-              put(x + 2 * s, y - 1, flap > 0.4 ? gold : white);
-            }
+            dot(s, 0, dim);
+            dot(wing * s, -1);
+            if (wing === 3) dot(s * 2, -1);
           }
-          put(x, y, PALETTE[2]!);
-          put(x, y - 1, gold);
-          break;
-        }
-        case "Firefly": {
-          const b = a + time * 0.6,
-            x = cx + Math.cos(b) * (22 + 14 * n),
-            y = cy + Math.sin(b * 2) * 18 + wave * 3;
-          const pulse = Math.sin(time * 4 + a) > 0;
-          put(x, y, tint ?? green);
-          put(x + 1, y, pulse ? gold : green);
-          put(x, y + 1, green);
-          put(x + 1, y + 1, pulse ? white : (tint ?? green));
-          put(x + 3 * Math.sin(b), y - 3 * Math.cos(2 * b), PALETTE[9]!);
-          break;
-        }
-        case "FallingPetals": {
-          const x = cx + drift + wave * 7,
-            y = cy - 9 + f * (footY - cy + 8);
-          const flip = wave > 0 ? 1 : -1;
-          put(x - 1, y, plate.ramps[8]!);
-          put(x, y, plate.ramps[9]!);
-          put(x + 1, y + flip, plate.ramps[10]!);
-          put(x, y + flip, plate.ramps[9]!);
-          break;
-        }
-        case "Embers": {
-          const x = cx + drift * 0.8 + wave * 4,
-            y = cy + 12 - f * 51;
-          let ink = PALETTE[17]!;
-          if (f > 0.74) ink = PALETTE[18]!;
-          else if (f > 0.26) ink = gold;
-          put(x, y, ink);
-          if (f < 0.7) put(x, y + 1, tint ?? PALETTE[14]!);
-          if (wave > 0.4 && f < 0.44) put(x + side, y + 1, gold);
-          break;
-        }
-        case "Snowflakes": {
-          const x = cx + drift + wave * 6,
-            y = cy - 35 + f * 70;
-          star(put, x, y, tint ?? silver, 1);
-          break;
-        }
-        case "Lightning": {
-          const tick = Math.floor(time * 9);
-          if (i !== tick % count) break;
-          const h = 0.45 + 0.43 * dna01(salt, tick),
-            x = edge(p, h, side),
-            y = footY - reach * h;
-          for (let j = 0; j < 5 + Math.floor(3 * n); j++) {
-            const k = Math.floor(j / 3) + (j % 3);
-            put(x + j * side, y - k, j % 2 ? (tint ?? silver) : white);
-            if (j % 3 === 2) put(x + j * side, y - k + 1, PALETTE[25]!);
-          }
-          break;
-        }
-        case "Bubbles": {
-          const x = cx + drift + 3 * wave,
-            y = cy + 22 - f * 57;
-          for (const j of [1, 2]) {
-            put(x + j, y, tint ?? silver);
-            put(x + j, y + 3, PALETTE[25]!);
-            put(x, y + j, tint ?? silver);
-            put(x + 3, y + j, tint ?? silver);
-          }
-          put(x + 1, y, white);
-          break;
-        }
-        case "Sparkle":
-        case "Stardust": {
-          const dust = kind === "Stardust",
-            r = (dust ? 31 : 21) + n * 9;
-          const b = a + time * (dust ? -0.28 : 0.42);
-          const size = wave > 0 ? 1 + Number(dust) : 0;
-          star(
-            put,
-            cx + Math.cos(b) * r,
-            cy + Math.sin(b) * r * 0.78,
-            tint ?? gold,
-            size,
-          );
-          break;
-        }
-        case "Pollen":
-          put(
-            cx + f * (Math.cos(a) * 23 + bend * 2),
-            cy + f * (Math.sin(a) * 18 - 11) + 5 * f * f,
-            tint ?? plate.ramps[20]!,
-          );
-          break;
-        case "Spores": {
-          const u = fract(
-            time * 0.36 + offset + Math.floor(i / 4) / 3 + n * 0.09,
-          );
-          const x = cx + (n - 0.5) * (14 + 40 * u) + bend * u + 3 * wave,
-            y = cy + 9 - u * 46;
-          put(x, y, tint ?? green);
-          if (u < 0.5) put(x, y + 1, i % 2 ? green : gold);
-          break;
-        }
-        case "Motes":
-          put(cx + drift + wave * 2, cy + 26 - f * 44, tint ?? gold);
-          if (wave > 0.7)
-            put(cx + drift + wave * 2 + 1, cy + 26 - f * 44, white);
-          break;
-        case "Seeds": {
-          const x = cx + drift + f * side * 12,
-            y = cy + f * 39 - 14 * Math.sin(f * Math.PI);
-          put(x, y, tint ?? PALETTE[15]!);
-          put(x + side, y - 1, gold);
-          for (let j = 0; j < 3; j++) put(x + side * j, y - 2, white);
-          break;
-        }
-        case "Mist": {
-          const x = cx + (f - 0.5) * 59,
-            y = cy + (n - 0.4) * 36 + wave * 2;
-          for (let j = 0; j < 5; j++)
-            if (j < 3 || grainAt(i, j, salt) < 0.6)
-              put(x + j, y, tint ?? silver);
-          break;
-        }
-        case "Ash": {
-          const x = cx + drift + wave * 4,
-            y = cy - 26 + f * 58;
-          put(x, y, tint ?? PALETTE[5]!);
-          put(x + side, y + Math.round(wave), PALETTE[3]!);
-          break;
-        }
-        case "Dew":
-        case "Raindrops": {
-          const dew = kind === "Dew",
-            h = 0.34 + n * 0.55;
-          const x = edge(p, h, side);
-          const fall = dew ? Math.max(0, (f - 0.48) / 0.52) ** 2 : f;
-          const y = footY - (1 - fall) * reach * h;
-          put(x, y, tint ?? silver);
-          if (!dew || f > 0.21) put(x, y - 1, white);
-          if (!dew) put(x, y - 2, PALETTE[25]!);
-          break;
-        }
+        } else if (kind === "Firefly") {
+          dot(-2, 1, dim);
+          dot(1, -2, dim);
+          if (energy > 0.75) dot(2, 1, dim);
+        } else if (kind === "FallingPetals") {
+          dot(-1, 0, dim);
+          dot(1, Math.round(wave));
+        } else if (kind === "Raindrops") {
+          dot(0, -1, dim);
+          if (random > 0.4) dot(1, -2, dim);
+        } else if (kind === "Seeds") dot(side, -1, dim);
+        else if (
+          (kind === "Sparkle" && energy > 0.99) ||
+          (kind === "Snowflakes" && i < 2)
+        )
+          cross(put, x, y, dim, behind);
       }
     }
+    if (emitted >= 14) break;
   }
 }
-
+export function appendGrowthMotes(put: Plot, p: Instance, time: number) {
+  if (p.onto === undefined || p.onto >= 0.99) return;
+  const reach = p.plate.reach * p.growth;
+  for (let i = 0; i < 8; i++) {
+    const f = fract(time * 0.42 + i / 8 + dna01(p.seed, 12));
+    const x =
+      p.footX +
+      swayOffset(p.bend, reach, f * reach) +
+      Math.sin(f * 8 + i * 2.4) * 6;
+    put(x, p.footY - reach * f, i % 3 ? green : gold, i % 2 === 1);
+  }
+}
 export interface BloomBurst {
   x: number;
   y: number;
-  /** Seconds since the crown opened. */
   age: number;
   color: number;
   seed: number;
 }
-export function drawBurst({ x, y, age, color, seed }: BloomBurst, put: Plot) {
-  if (age < 0 || age >= 0.9) return;
-  const f = age / 0.9;
-  for (let i = 0; i < 22; i++) {
-    const n = dna01(seed, i);
-    if (f > 0.65 + 0.35 * n) continue;
-    const a = tau * (i / 22 + dna01(seed, 34)),
-      d = 4 + (24 + 18 * n) * f * (2 - f);
-    const size = Number(Math.sin(a * 5 + f * 15) > 0.5 && f < 0.8);
-    star(
-      put,
-      x + d * Math.cos(a),
-      y + d * Math.sin(a) + f * f * 8,
-      i % 2 ? gold : color,
-      size,
-    );
+export function appendBloomBursts(put: Plot, bursts: readonly BloomBurst[]) {
+  for (const { x, y, age, color, seed } of bursts) {
+    if (age < 0 || age >= 0.9) continue;
+    const f = age / 0.9;
+    for (let i = 0; i < 22; i++) {
+      const n = dna01(seed, i);
+      if (f > 0.65 + 0.35 * n) continue;
+      const a = tau * (i / 22 + dna01(seed, 34)),
+        d = 4 + (24 + 18 * n) * f * (2 - f);
+      put(
+        x + d * Math.cos(a),
+        y + d * Math.sin(a) + f * f * 8,
+        i % 2 ? gold : color,
+      );
+    }
   }
 }

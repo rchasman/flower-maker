@@ -1,7 +1,13 @@
 import type { MergeEffectState } from "../canvas/MergeEffect.ts";
 import { PALETTE, packRgba } from "./inks.ts";
-import { drawBurst, drawParticles, type BloomBurst } from "./particles.ts";
-import { drawAura } from "./auras.ts";
+import {
+  appendBloomBursts,
+  appendGrowthMotes,
+  appendParticleMarks,
+  type BloomBurst,
+} from "./particles.ts";
+import { markLight, type LightUniform } from "./lighting.ts";
+import { appendAuraMarks } from "./auras.ts";
 import { grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
 import type { PressView } from "./press.ts";
@@ -17,6 +23,7 @@ export interface MarkPixel {
   groundOnly: boolean;
 }
 export interface MarkOptions {
+  light?: LightUniform;
   selectedId?: string | null;
   targetId?: string | null;
   time?: number;
@@ -58,17 +65,30 @@ export function buildMarks(
             put(x + i, y + j, PALETTE[6]!, true);
         }
     }
-    if (
-      p.alpha <= 0 ||
-      p.growth <= 0 ||
-      p.part === "back" ||
-      p.part === "vessel"
-    )
-      continue;
-    drawAura(p, time, put);
-    drawParticles(p, time, put);
   }
-  for (const burst of options.bloomBursts ?? []) drawBurst(burst, put);
+  // Deposit every shadow first. A later plant must not erase earlier stipple.
+  const plants = instances.filter(
+    p =>
+      p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel",
+  );
+  const lit: Plot = (x, y, color, behind) =>
+    put(
+      x,
+      y,
+      markLight(
+        color,
+        Math.round(x) + Math.round(shakeX),
+        Math.round(y) + Math.round(shakeY),
+        options.light,
+      ),
+      behind,
+    );
+  for (const p of plants) appendAuraMarks(lit, p, time);
+  for (const p of plants) {
+    appendParticleMarks(lit, p, time);
+    appendGrowthMotes(lit, p, time);
+  }
+  if (options.bloomBursts) appendBloomBursts(lit, options.bloomBursts);
   if (options.tether) {
     const { x1, y1, x2, y2 } = options.tether,
       len = Math.ceil(Math.hypot(x2 - x1, y2 - y1));

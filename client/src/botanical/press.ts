@@ -13,6 +13,7 @@ export interface PressFrame {
   shakeX?: number;
   shakeY?: number;
   light?: LightUniform;
+  time?: number;
 }
 export interface Press {
   readonly kind: "webgpu" | "canvas";
