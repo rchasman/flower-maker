@@ -16,6 +16,8 @@ export interface Instance extends SlottedPlate {
   seed: number;
   alpha: number;
   glow: number;
+  pulse?: number;
+  onto?: number;
   part: "single" | "back" | "rear" | "front" | "vessel";
   ambience?: PlantTraits["ambience"];
 }
@@ -29,6 +31,7 @@ export interface Placement {
   bend?: number;
   alpha?: number;
   glow?: number;
+  pulse?: number;
   constituents?: readonly PlantTraits[];
   adornment?: AdornmentSpec | null;
 }
@@ -67,7 +70,18 @@ export function expandInstances(
     const footX = roundFoot(item.x),
       footY = roundFoot(item.y),
       seed = traits.seed;
-    const common = { id, footX, footY, growth, bend, seed, alpha, glow };
+    const common = {
+      id,
+      footX,
+      footY,
+      growth,
+      bend,
+      seed,
+      alpha,
+      glow,
+      pulse: item.pulse ?? 0,
+      onto: traits.onto,
+    };
     if (!constituents?.length) {
       output.push({
         ...cache.plant(traits, scale),

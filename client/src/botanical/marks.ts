@@ -1,9 +1,16 @@
 import type { MergeEffectState } from "../canvas/MergeEffect.ts";
 import { PALETTE, packRgba } from "./inks.ts";
-import { fract, hash, tau } from "./raster.ts";
+import { drawBurst, drawParticles, type BloomBurst } from "./particles.ts";
+import { drawAura } from "./auras.ts";
 import { grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
 import type { PressView } from "./press.ts";
+export type Plot = (
+  x: number,
+  y: number,
+  color: number,
+  groundOnly?: boolean,
+) => void;
 export interface MarkPixel {
   index: number;
   color: number;
@@ -16,6 +23,7 @@ export interface MarkOptions {
   shakeX?: number;
   shakeY?: number;
   tether?: { x1: number; y1: number; x2: number; y2: number };
+  bloomBursts?: readonly BloomBurst[];
   effects?: readonly MergeEffectState[];
 }
 export function buildMarks(
@@ -35,7 +43,7 @@ export function buildMarks(
     marks.set(index, { index, color, groundOnly });
   }
   for (const p of instances) {
-    const { footX: x, footY: y, id, seed, ambience } = p;
+    const { footX: x, footY: y, id, seed } = p;
     if (p.part === "back" || p.part === "single") {
       const w = p.part === "back" ? 28 : 17;
       let ring = 0;
@@ -50,39 +58,17 @@ export function buildMarks(
             put(x + i, y + j, PALETTE[6]!, true);
         }
     }
-    if (!ambience || !p.alpha) continue;
-    let kinds = ambience.particles;
-    if (!kinds.length && ambience.aura) kinds = [ambience.aura];
-    for (let i = 0; i < Math.min(10, kinds.length * 5); i++) {
-      const kind = kinds[i % kinds.length],
-        n = hash(seed + i) / 4294967296,
-        a = n * tau + time * 0.67;
-      const reach = p.plate.reach * p.growth,
-        cy = y - reach * 0.8;
-      let u = x + Math.sin(a) * 26,
-        v = cy + Math.cos(a) * 20;
-      if (kind === "Firefly" || kind === "Butterflies") {
-        u += p.bend;
-        v += 4 * Math.sin(a * 3);
-      } else if (kind === "Sparkle" || kind === "Stardust") {
-        if (Math.sin(3 * time + i) < 0.55) continue;
-        u = x + Math.cos(n * tau) * 31;
-        v = cy + Math.sin(n * tau) * 25;
-      } else
-        v =
-          cy +
-          (fract(n + time * 0.18) - 0.5) *
-            45 *
-            (kind === "FallingPetals" || kind === "Snowflakes" ? 1 : -1);
-      const c = kind === "Firefly" ? PALETTE[8]! : p.plate.ramps[20]!;
-      put(u, v, c);
-      if (i % 4 === 0 && Math.sin(a) > 0.5) {
-        put(u + 1, v, c);
-        put(u, v + 1, c);
-        put(u + 1, v + 1, c);
-      }
-    }
+    if (
+      p.alpha <= 0 ||
+      p.growth <= 0 ||
+      p.part === "back" ||
+      p.part === "vessel"
+    )
+      continue;
+    drawAura(p, time, put);
+    drawParticles(p, time, put);
   }
+  for (const burst of options.bloomBursts ?? []) drawBurst(burst, put);
   if (options.tether) {
     const { x1, y1, x2, y2 } = options.tether,
       len = Math.ceil(Math.hypot(x2 - x1, y2 - y1));
