@@ -17,7 +17,16 @@ import {
   type LifeStage,
   type PetalShape,
 } from "../data/flower-enums.ts";
-import { blades, orders, patterns, formFor, type Form } from "./traitTables.ts";
+import { hash } from "./raster.ts";
+import {
+  habitFor,
+  type Habit,
+  blades,
+  orders,
+  patterns,
+  formFor,
+  type Form,
+} from "./traitTables.ts";
 import {
   inkRamp,
   foliageRamp,
@@ -39,6 +48,12 @@ export interface Layer {
 }
 export interface PlantTraits {
   seed: number;
+  dna: number;
+  genus: string;
+  habit: Habit;
+  monocot: boolean;
+  cattail: boolean;
+  onto: number;
   stem: {
     height: number;
     width: number;
@@ -185,7 +200,21 @@ export function parsePlantTraits(
   if (previous && (!raw || Array.isArray(raw))) return previous;
   const spec = obj(merge(previous && snapshots.get(previous), raw));
   const petals = obj(spec.petals),
-    family = obj(spec.taxonomy).family,
+    taxonomy = obj(spec.taxonomy),
+    family = taxonomy.family,
+    genus = text(taxonomy.genus) || text(spec.species).split(" ")[0] || "",
+    identity = [
+      genus,
+      spec.species,
+      spec.name,
+      taxonomy.species,
+      taxonomy.species_name,
+      taxonomy.common_name,
+      family,
+    ]
+      .map(text)
+      .join(" "),
+    habit = habitFor(identity),
     structure = obj(spec.structure),
     stem = obj(structure.stem),
     foliage = obj(spec.foliage),
@@ -217,15 +246,21 @@ export function parsePlantTraits(
   const largest = parsed.at(-1)!;
   const fused = isVariant(FUSION_KINDS, fusion) ? fusion : "Free";
   const form = formFor(
+    identity,
     family,
     outer.arrangement,
     largest.shape,
     largest.count,
     fused,
   );
-  const kind = isVariant(kinds, info.kind) ? info.kind : "Solitary";
+  const pendant = form === "foxglove" || form === "bleeding_heart";
+  let kind = isVariant(kinds, info.kind) ? info.kind : "Solitary";
+  if (pendant) kind = "Raceme";
   const single = kind === "Solitary" || kind === "Capitulum";
-  const heads = single ? 1 : Math.round(num(info.head_count, 11, 2, 48));
+  const defaultHeads = pendant ? 5 : 11;
+  const heads = single
+    ? 1
+    : Math.round(num(info.head_count, defaultHeads, 2, 48));
   let radiusScale = 9;
   if (single) radiusScale = 16;
   else if (form === "orchid") radiusScale = 17;
@@ -237,7 +272,16 @@ export function parsePlantTraits(
     num(petals.wilt_progress, 0),
   );
   const gradient = stops(outer.color);
-  const tip = gradient.at(-1) ?? color(outer.color) ?? unpackRgb(PALETTE[21]!);
+  const pigments: Partial<Record<Form, number>> = {
+    corona: 13,
+    spur: 25,
+    passion: 24,
+  };
+  const fallback = habit === "waterlily" ? 12 : 21;
+  const tip =
+    gradient.at(-1) ??
+    color(outer.color) ??
+    unpackRgb(PALETTE[pigments[form] ?? fallback]!);
   const base =
     (layers.length > 1 ? stops(layers.at(-1)?.color).at(-1) : undefined) ??
     gradient[0] ??
@@ -260,6 +304,20 @@ export function parsePlantTraits(
   colors.forEach((c, i) =>
     ramps.set(i < 2 ? foliageRamp(c) : inkRamp(c), 4 * i),
   );
+  // Reserve secondary inks for the structures that have a distinct pigment.
+  if (form === "bird") {
+    ramps.set(inkRamp({ r: 255, g: 115, b: 14 }), 8);
+    ramps.set(inkRamp({ r: 56, g: 72, b: 232 }), 12);
+  }
+  if (form === "corona") ramps.set(inkRamp({ r: 248, g: 154, b: 18 }), 20);
+  if (form === "passion") ramps.set(inkRamp({ r: 100, g: 53, b: 173 }), 12);
+  if (
+    ["spur", "passion", "bleeding_heart", "foxglove"].includes(form) ||
+    habit === "sundew"
+  )
+    ramps.set(inkRamp({ r: 255, g: 251, b: 239 }), 16);
+  if (habit === "reed" || habit === "moss")
+    ramps.set(inkRamp({ r: 155, g: 83, b: 46 }), 12);
   const L = oklch(tip).l;
   const style = text(stem.style) || "Straight";
   const wind: Record<string, number> = {
@@ -271,8 +329,18 @@ export function parsePlantTraits(
     Trembling: 1.85,
   };
   let leafForm = 1;
-  if (family === "Iridaceae") leafForm = 10;
+  const monocot =
+    habit === "reed" ||
+    form === "iris" ||
+    form === "corona" ||
+    form === "bird" ||
+    taxonomy.botanical_class === "Monocot" ||
+    /tulip|liliaceae|poaceae|irises|amaryllidaceae/i.test(identity);
+  if (form === "iris" || form === "corona") leafForm = 10;
   else if (isVariant(LEAF_SHAPES, leaf.shape)) leafForm = blades[leaf.shape];
+  else if (form === "bird" || form === "foxglove") leafForm = 2;
+  else if (form === "bleeding_heart" || form === "spur") leafForm = 3;
+  const defaultOrder = monocot || form === "foxglove" ? 4 : 0;
   let bloom: number;
   if (stage === "Bud") bloom = 0;
   else if (stage === "SeedHead") bloom = 1;
@@ -286,8 +354,14 @@ export function parsePlantTraits(
   else if (family === "Poaceae") defaultWind = 1.7;
   const result: PlantTraits = {
     seed: seed >>> 0,
+    dna: hash(seed ^ 0x9e3779b9),
+    genus,
+    habit,
+    monocot,
+    cattail: /typha|cattail/i.test(identity),
+    onto: 1,
     stem: {
-      height: 72 + num(stem.height, 0.55) * 58,
+      height: 72 + num(stem.height, form === "foxglove" ? 0.98 : 0.55) * 58,
       width: 0.63 + num(stem.thickness, 0.3) * 1.65 + load * 0.58,
       curve: num(stem.curvature, 0.16),
       style,
@@ -298,9 +372,9 @@ export function parsePlantTraits(
       form: leafForm,
       order: isVariant(LEAF_ARRANGEMENTS, leaf.arrangement)
         ? orders[leaf.arrangement]
-        : 0,
+        : defaultOrder,
       count: Array.isArray(foliage.leaves) ? Math.min(16, leaves.length) : 7,
-      size: 24 + 34 * num(leaf.size, 0.55),
+      size: 24 + 34 * num(leaf.size, form === "bird" ? 1 : 0.55),
       droop: num(leaf.droop, 0.12),
       serration: text(leaf.serration) || "None",
       variegation: text(variegation.kind) || "None",
@@ -362,6 +436,14 @@ export function parsePlantTraits(
   snapshots.set(result, spec);
   return result;
 }
+export function atOnto(base: PlantTraits, rawOnto: number): PlantTraits {
+  const onto = Math.max(0.02, Math.min(1, rawOnto));
+  if (onto >= 0.999 && base.onto >= 0.999) return base;
+  const next: PlantTraits = { ...base, onto };
+  const snap = snapshots.get(base);
+  if (snap) snapshots.set(next, snap);
+  return next;
+}
 export function traitsCacheKey(
   traits: PlantTraits,
   depthScale: number,
@@ -370,6 +452,12 @@ export function traitsCacheKey(
 ) {
   const {
     seed,
+    dna,
+    genus,
+    habit,
+    monocot,
+    cattail,
+    onto,
     stem,
     leaves,
     inflorescence,
@@ -389,6 +477,12 @@ export function traitsCacheKey(
   return JSON.stringify(
     [
       seed,
+      dna,
+      genus,
+      habit,
+      monocot,
+      cattail,
+      onto,
       stem,
       leaves,
       inflorescence,

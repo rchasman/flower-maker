@@ -1,5 +1,7 @@
 import {
   Raster,
+  dna01,
+  organJitter,
   angleByte,
   clamp,
   fract,
@@ -8,6 +10,7 @@ import {
   smooth,
   tau,
 } from "./raster.ts";
+import type { Pose } from "./ontogeny.ts";
 import type { PlantTraits } from "./traits.ts";
 import { profiles } from "./traitTables.ts";
 import { grainAt } from "./noise.ts";
@@ -175,11 +178,13 @@ function radial(
     for (let j = 0; j < 2; j++) {
       let k = nearest;
       if (j !== 0) k += sector < nearest ? -1 : 1;
-      const s = 2 * Math.abs(sector - k);
-      const variation = Math.sin((((k % n) + n) % n) * 17 + i * 11);
-      let edge = 1 + 0.041 * variation - profile.notch * Math.cos(s * 8);
-      if (layer.edge !== "Smooth" && layer.edge)
-        edge += 0.042 * Math.sin(13 * s + variation * 3);
+      const [jx, jy, jz] = organJitter(
+        t.dna,
+        128 + 128 * i + (((k % n) + n) % n),
+      );
+      const s = 2 * Math.abs(sector - k + 0.105 * jy + 0.12 * jz * f * f),
+        variation = 2 * jx;
+      let edge = 1 + 0.057 * variation - profile.notch * Math.cos(s * 8);
       const u =
         f < profile.peak ? f / profile.peak : (1 - f) / (1 - profile.peak);
       const end = f < profile.peak ? profile.claw : profile.tip;
@@ -192,6 +197,17 @@ function radial(
         edge = 0.97 + 0.058 * variation - 0.043 * Math.cos(s * 8);
         width = 0.92 - 0.43 * Math.abs(f - 0.7);
       } else edge -= 0.2 * s * s;
+      if (
+        layer.edge === "Ruffled" ||
+        layer.edge === "Undulate" ||
+        layer.edge === "Crisped" ||
+        layer.edge === "Fringed"
+      ) {
+        const freq = layer.edge === "Fringed" ? 33 : 16;
+        const ripple = Math.sin(freq * s + variation * 3 + f * 7);
+        edge += 0.076 * f * f * ripple;
+        width += 0.095 * f * s * Math.sin(freq * f + variation + s * 4);
+      }
       if (f > edge || s > width) continue;
       const seam = s / width;
       return petal(
@@ -275,32 +291,197 @@ function lateral(t: PlantTraits, x: number, y: number, grain: number) {
   if (!tone) return 0;
   return petal(t, x, y, Math.hypot(x, y), u, 1.05, grain, 64, tone);
 }
+function tepalWhorl(t: PlantTraits, x: number, y: number, rotation: number) {
+  const r = Math.hypot(x, y),
+    a = Math.atan2(x, -y),
+    form = t.head.form;
+  if (r > 1.11) return 0;
+  let n = 6;
+  if (form === "corona") {
+    const u = x - 0.09,
+      v = y + 0.19,
+      phi = Math.atan2(v, u),
+      rim = Math.hypot(u, v * 1.28) + 0.027 * Math.cos(10 * phi);
+    if (rim < 0.38) {
+      if (rim > 0.31) return ink(4, 5, 50 + 52 * Math.sin(phi * 10) + 49 * v);
+      if (rim < 0.12 && Math.cos(phi * 6) > 0.15) return ink(5, 5, 45);
+      return ink(4, 5, 242 - 315 * rim + 29 * Math.cos(10 * phi));
+    }
+    if (oval(x, y, 0.31, 0.36))
+      return ink(4, 5, 156 + 72 * y + 39 * Math.cos(27 * x));
+  } else if (form === "passion") {
+    n = 10;
+    const style = ((a - rotation) * 3) / tau,
+      dist = Math.abs(style - Math.round(style));
+    if (r < 0.14 || (r < 0.33 && dist < 0.054)) return ink(5, 0, 98 + 128 * r);
+    if (Math.hypot(r - 0.32, dist * 0.72) < 0.075) return ink(6, 3, 171);
+    if (r < 0.24 && Math.cos(a * 5) > 0.05) return ink(5, 5, 61);
+    if (
+      r < 0.71 + 0.046 * Math.cos(11 * a) &&
+      Math.sin(a * 39 + 4 * r) > 0.02
+    ) {
+      const band = Math.cos(30 * r + Math.sin(9 * a));
+      return ink(
+        4,
+        band > 0 ? 3 : 4,
+        103 + 53 * band,
+        angleByte(a - Math.PI / 2),
+      );
+    }
+  } else n = 5;
+  const sector = ((a - rotation) * n) / tau,
+    k = Math.round(sector),
+    [jx, jy] = organJitter(t.dna, 64 + (((k % n) + n) % n)),
+    seam = 2 * Math.abs(sector - k + 0.083 * jy);
+  if (form === "spur") {
+    const v = clamp((r - 0.36) / 0.71),
+      d = Math.abs(fract(sector + 0.5 - 0.33 * v * v) - 0.5),
+      w = 0.19 - 0.15 * v;
+    if (r > 0.36 && d < w && r < 1.07)
+      return ink(4, 2, 184 - (113 * d) / w + 47 * v, angleByte(a - 0.7));
+    if (r < 0.17) return center(t, x, y, r, a, false);
+    if (r < 0.61 - 0.24 * seam * seam) return ink(4, 4, 39 + 123 * seam);
+    if (r < 0.92 - 0.78 * Math.abs(1 - seam))
+      return ink(4, 2, 80 + 128 * Math.abs(1 - seam));
+    return 0;
+  }
+  const edge = 1 + 0.1 * jx - 0.58 * seam ** 1.6;
+  if (r > edge) return 0;
+  return ink(
+    4,
+    2,
+    64 +
+      44 * y +
+      62 * seam +
+      23 * Math.sin(seam * 16) +
+      (edge - r < 0.04 ? 57 : 0),
+    angleByte(a - Math.PI / 2),
+  );
+}
+function protea(x: number, y: number, grain: number) {
+  const cone = Math.hypot(x, (y + 0.21) * 1.08);
+  if (cone < 0.56 && y < 0.14 + 0.26 * x * x)
+    return ink(5, 5, 46 + 122 * grain + 62 * cone + 41 * y);
+  for (let row = 0; row < 3; row++) {
+    const spread = 0.62 + 0.18 * row,
+      u = x / spread;
+    if (Math.abs(u) > 1) continue;
+    const v = (0.72 - 0.17 * row - y - 0.39 * u * u) / (0.91 + 0.16 * row);
+    const sector = u * (1 - 0.25 * v) * 3.6 + 0.5 * row,
+      d = Math.abs(sector - Math.round(sector));
+    if (v >= 0 && v <= 1 && d < 0.67 * (1 - v * v))
+      return ink(
+        4,
+        2,
+        147 - 92 * v + 105 * d + 22 * Math.cos(sector * 13) + 18 * row,
+        angleByte(-Math.PI / 2 + u * 0.66),
+      );
+  }
+  return 0;
+}
+function bird(x: number, y: number) {
+  const keel = y + 0.19 * x - 0.09;
+  if (
+    x > -0.55 &&
+    x < 1.15 &&
+    Math.abs(keel) < 0.19 * (1 - ((x - 0.3) / 0.85) ** 2)
+  )
+    return ink(3, 0, 138 + 386 * keel, 244);
+  if (x > -0.18 && x < 1.06 && Math.abs(y + 0.27 + 0.23 * x) < 0.13 * (1 - x))
+    return ink(4, 3, 147 + 71 * Math.sin(y * 25));
+  for (let i = 0; i < 5; i++) {
+    const u = (0.09 - y) / (1.13 - 0.14 * i),
+      d = x + 0.17 - u * (i * 0.33 - 0.39) - u * u * 0.12;
+    if (u >= 0 && u < 1 && Math.abs(d) < 0.43 * u * (1 - u) + 0.038 * (1 - u))
+      return ink(4, 2, 89 + 462 * d + 18 * i, angleByte(-1.96 + i * 0.33));
+  }
+  return 0;
+}
+function pendant(x: number, y: number, foxglove: boolean, grain: number) {
+  if (foxglove) {
+    const v = y / 1.89,
+      u = x - v * (1.22 - 0.54 * v),
+      width = 0.21 + 0.49 * v;
+    if (v < 0 || v > 0.96 + 0.06 * Math.cos(12 * u) || Math.abs(u) > width)
+      return 0;
+    if (oval(u, v - 0.79, 0.54, 0.21)) {
+      if (grain < 0.24) return ink(6, 2, 246);
+      return ink(4, 4, 89 + 83 * u + 48 * Math.cos(14 * v));
+    }
+    return ink(
+      4,
+      2,
+      122 + 132 * u + 24 * Math.cos(16 * u) + (v > 0.9 ? 43 : 0),
+    );
+  }
+  const u = Math.abs(x),
+    v = y - 0.57;
+  if (oval(x, v - 0.65, 0.14, 0.52)) return ink(4, 4, 48 + 193 * u);
+  if (
+    oval(u - 0.33, v, 0.41, 0.49) ||
+    (u < 0.74 - 0.92 * v && v >= 0 && v < 0.78)
+  ) {
+    const seam = u - 0.24 * Math.sin(v * 3);
+    if (v > 0.23 && seam < -0.05) return 0;
+    return ink(4, 2, 65 + 112 * u + 78 * v + (Math.abs(seam) < 0.06 ? 67 : 0));
+  }
+  return 0;
+}
 export function flower(
   r: Raster,
   t: PlantTraits,
+  pose: Pose,
   x: number,
   y: number,
   radius: number,
   dir = 1,
-  opening = t.bloom,
+  opening = pose.bloom,
   angle = 0,
 ) {
-  const bud = opening < 0.15,
-    rad =
-      t.stage === "SeedHead" ? radius * 1.23 : radius * (0.51 + 0.49 * opening);
-  const squash = Math.cos(t.head.tilt),
-    form = t.head.form;
-  const rotation = angle + (t.seed & 255) * 0.002;
-  r.box(x, y, rad * 1.18, rad * 1.2, (dx, dy, qx, qy) => {
-    const u = (dx * dir) / rad,
-      v = dy / (rad * squash);
-    if (bud)
-      return oval(u, v, 0.56, 0.88)
-        ? ink(3, v > 0.2 ? 0 : 2, 123 + u * 112)
-        : 0;
-    const grain = grainAt(qx, qy, t.seed);
-    if (form === "whorl" || form === "ray" || t.stage === "SeedHead")
-      return radial(t, u, v - t.head.droop * u * u * 0.18, grain, rotation);
-    return lateral(t, u, v, grain);
+  const { form } = t.head,
+    pendulous = form === "foxglove" || form === "bleeding_heart",
+    crown = 0.9 + 0.2 * dna01(t.dna, 5),
+    size = radius * crown,
+    squash = Math.cos(t.head.tilt),
+    rotation = angle + dna01(t.dna, 8) * 0.54;
+  const rad = size * (0.51 + 0.49 * opening),
+    width = rad * pose.cupScale;
+  const height = pendulous ? 2.05 : 1.22;
+  r.box(x, y, rad * 1.4, rad * height, (dx, dy, qx, qy) => {
+    const u = (dx * dir) / width,
+      v = dy / (rad * squash),
+      grain = grainAt(qx, qy, t.dna);
+    // Sepals separate from the tip down, exposing a progressively wider petal face.
+    if (opening < 1) {
+      const b = dx / (size * 0.51),
+        z = dy / (size * 0.51) - (pendulous ? 0.52 : 0),
+        seam = Math.abs(Math.abs(b) - 0.25 * (1 - z));
+      if (
+        oval(b, z, 0.57, 0.91) &&
+        z > -1 + opening * (2.35 - 0.4 * Math.cos(b * 14))
+      )
+        return ink(3, 0, 112 + 71 * b + 47 * z + (seam < 0.07 ? 73 : 0));
+      if (opening === 0 || v < -1.13 || Math.abs(u) > opening * 3.5) return 0;
+    }
+    if (t.stage === "SeedHead")
+      return radial(t, u * 0.81, v * 0.81, grain, rotation);
+    switch (form) {
+      case "whorl":
+      case "ray":
+        return radial(t, u, v - t.head.droop * u * u * 0.18, grain, rotation);
+      case "corona":
+      case "spur":
+      case "passion":
+        return tepalWhorl(t, u, v, rotation);
+      case "protea":
+        return protea(u, v, grain);
+      case "bird":
+        return bird(u, v);
+      case "foxglove":
+      case "bleeding_heart":
+        return pendant(u, v, form === "foxglove", grain);
+      default:
+        return lateral(t, u, v, grain);
+    }
   });
 }
