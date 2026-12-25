@@ -46,8 +46,8 @@ describe("flower-enums", () => {
 });
 
 describe("templates", () => {
-  test("lists 65 templates", () => {
-    expect(TEMPLATES).toHaveLength(65);
+  test("lists 105 templates", () => {
+    expect(TEMPLATES).toHaveLength(105);
   });
 
   test.each(TEMPLATES.map<[string, string]>(t => [t.name, t.family]))(
@@ -129,6 +129,18 @@ describe("templates", () => {
       "Wisteria",
       "Bluebell",
       "Sundew",
+      "Hollyhock",
+      "Turk's-Cap Lily",
+      "Allium",
+      "Agapanthus",
+      "Fuchsia",
+      "Flowering Maple",
+      "Lupine",
+      "Red Hot Poker",
+      "Forget-Me-Not",
+      "Sakura Branch",
+      "Heliconia",
+      "King Banksia",
     ]);
   });
 });
