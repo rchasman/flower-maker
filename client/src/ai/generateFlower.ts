@@ -19,6 +19,7 @@ export type GenerationResult = { spec: string; answers: Answer[] };
 export type GenerateFlowerInput = {
   prompt: string;
   templateName?: string;
+  salt?: string;
   model: string;
   onSnapshot: (snapshot: Snapshot) => void;
   signal?: AbortSignal;
@@ -43,14 +44,19 @@ async function failureMessage(res: Response): Promise<string> {
 export async function generateFlower({
   prompt,
   templateName,
+  salt,
   model,
   onSnapshot,
   signal,
 }: GenerateFlowerInput): Promise<GenerationResult> {
+  const payload =
+    salt !== undefined
+      ? { prompt, template_name: templateName, model, salt }
+      : { prompt, template_name: templateName, model };
   const res = await fetch("/api/flower/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, template_name: templateName, model }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!res.ok) throw new Error(await failureMessage(res));

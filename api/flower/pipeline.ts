@@ -36,6 +36,7 @@ export type GenerateInput = {
   source: AnswerSource;
   prompt: string;
   templateName?: string;
+  salt?: string;
   templates: readonly TemplateInfo[];
   /** Aborting it stops the model calls in flight. */
   signal: AbortSignal;
@@ -156,9 +157,9 @@ const stageOneList = (stageOne: StageOneAnswers): Answer[] =>
 export async function* generateFlower(
   input: GenerateInput,
 ): AsyncIterable<Snapshot> {
-  const { source, prompt, templates, signal } = input;
+  const { source, prompt, salt, templates, signal } = input;
   const requested = requestedTemplate(templates, input.templateName);
-  const seed = seedFromPrompt(prompt);
+  const seed = seedFromPrompt(salt ? `${prompt}#${salt}` : prompt);
 
   const { stageOne, template } = resolveLineage(
     await finalAnswers(
