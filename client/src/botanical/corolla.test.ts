@@ -143,3 +143,75 @@ test("distinctive organs retain their pigments at woodcut scale", () => {
     ).toBeGreaterThan(12);
   }
 });
+
+function openingHead(form: Form, opening: number) {
+  const t = parsePlantTraits(undefined, 47);
+  t.head.form = form;
+  if (form === "ray") t.head.layers[0]!.count = 24;
+  const r = new Raster(t.ramps, 1);
+  flower(r, t, ontogenyPose(1, 100, 1), 0, -100, 48, 1, opening);
+  return r.plate.texels;
+}
+function span(texels: Uint32Array, part: number) {
+  let left = TILE_W,
+    right = -1;
+  texels.forEach((mark, i) => {
+    if (organ(mark) !== part) return;
+    left = Math.min(left, i % TILE_W);
+    right = Math.max(right, i % TILE_W);
+  });
+  return Math.max(0, right - left + 1);
+}
+
+test("sepals swing clear of the bud and reflex below the receptacle", () => {
+  const closed = openingHead("tulip", 0.1),
+    peeled = openingHead("tulip", 0.5);
+  expect(span(peeled, 3)).toBeGreaterThan(1.45 * span(closed, 3));
+  expect(
+    peeled.slice((middle + 28) * TILE_W).some(m => organ(m) === 3),
+  ).toBeTrue();
+});
+
+test("crowns start with a narrow colored tip and expand without a jump", () => {
+  for (const form of [
+    "rose",
+    "ray",
+    "tulip",
+    "lily",
+    "iris",
+  ] satisfies Form[]) {
+    const widths = [0.15, 0.35, 0.55, 0.75, 0.95, 1].map(o =>
+      span(openingHead(form, o), 4),
+    );
+    const full = widths[5]!;
+    expect(widths[0]!, form).toBeGreaterThan(0);
+    expect(widths[0]!, form).toBeLessThan(full * 0.23);
+    for (let i = 1; i < widths.length; i++) {
+      const delta = widths[i]! - widths[i - 1]!;
+      expect(delta, `${form}: ${widths}`).toBeGreaterThanOrEqual(0);
+      expect(delta, `${form}: ${widths}`).toBeLessThan(full * 0.5);
+    }
+    expect(widths[4]!, form).toBeGreaterThan(full * 0.94);
+  }
+});
+
+test("pollen stays concealed until petals part, then expands to full size", () => {
+  for (const form of [
+    "ray",
+    "lily",
+    "tulip",
+    "iris",
+    "hibiscus",
+    "corona",
+    "spur",
+    "passion",
+    "protea",
+  ] satisfies Form[]) {
+    const pollen = (o: number) =>
+      openingHead(form, o).filter(m => organ(m) === 5).length;
+    expect(pollen(0.15), form).toBe(0);
+    expect(pollen(0.44), form).toBe(0);
+    expect(pollen(0.7), form).toBeGreaterThan(0);
+    expect(pollen(1), form).toBeGreaterThan(pollen(0.7));
+  }
+});
