@@ -1,16 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { PNG } from "pngjs";
 import { join } from "node:path";
 import {
   TEMPLATES,
   templateArtUrl,
   templatePrompt,
   templateSlug,
+  templatesByCategory,
 } from "./templates.ts";
 
 const ART_DIR = join(import.meta.dir, "../../public/art/templates");
 
 describe("templates", () => {
+  test("the picker includes every template once, including Wild & Rare", () => {
+    const groups = templatesByCategory();
+    const wild = groups.find(group => group.category === "wild");
+    expect(wild?.label).toBe("Wild & Rare");
+    expect(wild?.templates).toHaveLength(15);
+    expect(
+      groups.flatMap(group => group.templates.map(templateSlug)).sort(),
+    ).toEqual(TEMPLATES.map(templateSlug).sort());
+  });
+
   test("slugs are file-safe and unique", () => {
     const slugs = TEMPLATES.map(templateSlug);
     slugs.map(slug => expect(slug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/));
@@ -29,12 +41,15 @@ describe("templates", () => {
     });
   });
 
-  test("every template has a dithered plate to show on its tile", () => {
-    TEMPLATES.map(t => {
-      expect(existsSync(join(ART_DIR, `${templateSlug(t)}.dither.png`))).toBe(
-        true,
-      );
-    });
+  test("every tile is a 384px opaque black and white plate", () => {
+    for (const template of TEMPLATES) {
+      const path = join(ART_DIR, `${templateSlug(template)}.dither.png`);
+      const { width, height, data } = PNG.sync.read(readFileSync(path));
+      expect([width, height]).toEqual([384, 384]);
+      const colors = new Set<number>();
+      for (let i = 0; i < data.length; i += 4) colors.add(data.readUInt32BE(i));
+      expect(colors).toEqual(new Set([0x000000ff, 0xffffffff]));
+    }
     expect(templateArtUrl(TEMPLATES[0]!)).toMatch(
       /^\/art\/templates\/[a-z0-9-]+\.dither\.png$/,
     );

@@ -22,6 +22,7 @@
   .designer-actions,
   .field-bar,
   .field-bar__wind,
+  .field-bar__light,
   .combine-banner,
   .stem-row__main,
   .constituents li {
@@ -290,11 +291,21 @@
     font-size: 0.875rem;
   }
 
+  .field-bar__light {
+    flex-wrap: nowrap;
+  }
+
+  .field-bar__light-select {
+    width: auto;
+    max-width: 8rem;
+    font-size: inherit;
+  }
+
   .field-bar__hint {
     margin-left: auto;
   }
 
-  @media (width < 900px) {
+  @media (width < 1120px) {
     .field-bar__hint {
       display: none;
     }

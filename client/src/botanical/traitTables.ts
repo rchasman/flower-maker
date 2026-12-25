@@ -89,7 +89,43 @@ export const patterns: Record<PatternKind, number> & Record<string, number> = {
   Marbling: 13,
   Glaucous: 15,
 };
+export type Habit =
+  | "flower"
+  | "fern"
+  | "rosette"
+  | "sundew"
+  | "waterlily"
+  | "horsetail"
+  | "reed"
+  | "moss"
+  | "salicornia";
+export function habitFor(identity: string): Habit {
+  if (/nymphaea|nelumbo|water[ -]?lil(?:y|ies)|lotus/i.test(identity))
+    return "waterlily";
+  if (/equisetum|horsetail/i.test(identity)) return "horsetail";
+  if (/adiantum|fern|pteridaceae|polypodiaceae|dryopteris/i.test(identity))
+    return "fern";
+  if (/drosera|sundew/i.test(identity)) return "sundew";
+  if (/salicornia|glasswort|samphire/i.test(identity)) return "salicornia";
+  if (
+    /echeveria|sempervivum|succulent|crassulaceae|haworthia|\brosette\b/i.test(
+      identity,
+    )
+  )
+    return "rosette";
+  if (/typha|cattail|sedge|carex|cyperaceae|reed\b|phragmites/i.test(identity))
+    return "reed";
+  if (/moss|sphagnum|bryum|polytrichum|bryaceae/i.test(identity)) return "moss";
+  return "flower";
+}
 export type Form =
+  | "corona"
+  | "spur"
+  | "foxglove"
+  | "passion"
+  | "protea"
+  | "bleeding_heart"
+  | "bird"
   | "whorl"
   | "ray"
   | "pea"
@@ -98,14 +134,23 @@ export type Form =
   | "hood"
   | "fused";
 export function formFor(
+  identity: string,
   family: unknown,
   arrangement: unknown,
   shape: PetalShape,
   count: number,
   fusion: string,
 ): Form {
+  if (/narcissus|daffodil|jonquil/i.test(identity)) return "corona";
+  if (/aquilegia|columbine/i.test(identity)) return "spur";
+  if (/digitalis|foxglove/i.test(identity)) return "foxglove";
+  if (/passiflora|passion[ -]?flower/i.test(identity)) return "passion";
+  if (/protea/i.test(identity)) return "protea";
+  if (/lamprocapnos|dicentra|bleeding[ _-]?heart/i.test(identity))
+    return "bleeding_heart";
+  if (/strelitzia|bird[ -]of[ -]paradise/i.test(identity)) return "bird";
   if (arrangement === "Papilionaceous") return "pea";
-  if (family === "Iridaceae") return "iris";
+  if (family === "Iridaceae" || /\biris(es)?\b/i.test(identity)) return "iris";
   if (family === "Orchidaceae") return "orchid";
   if (
     family === "Lamiaceae" ||

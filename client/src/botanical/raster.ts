@@ -20,6 +20,20 @@ export function hash(n: number) {
   x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
   return (x ^ (x >>> 16)) >>> 0;
 }
+export function dna01(dna: number, salt: number) {
+  return (hash(dna ^ Math.imul(salt, 747796405)) & 65535) / 65535;
+}
+export function organJitter(
+  dna: number,
+  organIdx: number,
+): [number, number, number] {
+  const h = hash(dna ^ organIdx);
+  return [
+    (h & 255) / 255 - 0.5,
+    ((h >>> 8) & 255) / 255 - 0.5,
+    ((h >>> 16) & 255) / 255 - 0.5,
+  ];
+}
 export function smooth(a: number, b: number, t: number) {
   const v = clamp((t - a) / (b - a));
   return v * v * (3 - 2 * v);
@@ -49,7 +63,11 @@ export class Raster {
   readonly plate: Plate;
   readonly scale: number;
   readonly pen: number;
-  constructor(ramps: Uint32Array, scale: number) {
+  constructor(
+    ramps: Uint32Array,
+    scale: number,
+    readonly toneShift = 0,
+  ) {
     this.scale = scale;
     this.pen = Math.max(0.58, 0.55 / scale);
     this.plate = {
@@ -79,7 +97,8 @@ export class Raster {
       for (let i = left; i <= right; i++) {
         const m = sample((i - ROOT_X) / s - x, dy, i, j);
         if (!m) continue;
-        texels[i + j * TILE_W] = m;
+        texels[i + j * TILE_W] =
+          (m & ~255) | clamp((m & 255) + this.toneShift, 0, 255);
         bounds.minX = Math.min(bounds.minX, i);
         bounds.maxX = Math.max(bounds.maxX, i);
         bounds.minY = Math.min(bounds.minY, j);

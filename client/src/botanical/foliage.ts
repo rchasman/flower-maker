@@ -1,4 +1,15 @@
-import { Raster, angleByte, fract, ink, oval, tau } from "./raster.ts";
+import type { Pose } from "./ontogeny.ts";
+import {
+  organJitter,
+  dna01,
+  smooth,
+  Raster,
+  angleByte,
+  fract,
+  ink,
+  oval,
+  tau,
+} from "./raster.ts";
 import type { PlantTraits } from "./traits.ts";
 import { grainAt } from "./noise.ts";
 
@@ -10,13 +21,16 @@ function blade(
   ax: number,
   ay: number,
   shade: number,
+  age: number,
+  jz: number,
 ) {
   const { form, serration, variegation } = t.leaves;
+  const bow = ax * (0.35 + 0.3 * jz + 0.9 * (1 - age));
   const len = Math.hypot(ax, ay),
     ux = ax / len,
     uy = ay / len,
     vein = angleByte(Math.atan2(uy, ux));
-  const pad = len * (form === 6 || form === 7 ? 0.77 : 0.4);
+  const pad = Math.abs(bow) / 4 + len * (form === 6 || form === 7 ? 0.77 : 0.4);
   r.box(
     bx + ax / 2,
     by + ay / 2,
@@ -25,7 +39,7 @@ function blade(
     (px, py, qx, qy) => {
       const x = 0.5 + (px * ux + py * uy) / len;
       if (x < 0 || x > 1) return 0;
-      const y = py * ux - px * uy,
+      const y = py * ux - px * uy + x * (1 - x) * bow,
         d = Math.abs(y),
         arch = 4 * x * (1 - x),
         rib = d < r.pen;
@@ -112,29 +126,59 @@ function blade(
 export function foliage(
   r: Raster,
   t: PlantTraits,
+  pose: Pose,
   axis: (up: number) => number,
   suppress: boolean,
 ) {
-  const phase = ((t.seed & 255) / 255) * tau,
+  const phase = tau * dna01(t.dna, 2),
+    sign = t.dna & 1 ? 1 : -1,
     { order, form, count, size, droop } = t.leaves,
-    h = t.stem.height;
+    h = pose.height;
+  if (pose.cotyledon > 0 && !suppress) {
+    const up = Math.min(h, 6),
+      base = axis(up);
+    if (t.monocot) {
+      const len = 19 * pose.cotyledon;
+      r.box(0, -len / 2, 9, len / 2, (x, y) => {
+        const u = 0.5 - y / len,
+          d = x - axis(Math.min(h, len * u)) - sign * 4 * u * u;
+        return Math.abs(d) < (1 - u * u) * 3.2 * pose.cotyledon
+          ? ink(2, 0, 117 + d * 33)
+          : 0;
+      });
+    } else
+      for (const dir of [-1, 1]) {
+        const span = (13 + dir * sign * 2) * pose.cotyledon;
+        r.box(base, -up, span, span, (x, y) => {
+          const u = (x * dir) / span;
+          if (u < 0 || u > 1) return 0;
+          const d = y + span * u * (1.36 - 0.87 * u + 0.12 * dir * sign);
+          return Math.abs(d) <= Math.max(r.pen, span * u * (1 - u))
+            ? ink(2, 0, 105 + 30 * d)
+            : 0;
+        });
+      }
+  }
   if (t.inflorescence.grass) {
     for (let i = 4; i >= 0; i--) {
-      const dir = i % 2 ? 1 : -1,
-        span = 46 - 5 * i,
-        up = h * (0.04 + 0.093 * i),
-        curl = 42 + 7 * Math.sin(phase + i);
-      if (suppress && up < h * 0.18) continue;
-      r.box(axis(up), -up, span, 32, (x, y) => {
+      const age = pose.leafAge(i, 5),
+        up = h * (0.04 + 0.093 * i);
+      if (age <= 0 || (suppress && up < h * 0.18)) continue;
+      const [jx, jy, jz] = organJitter(t.dna, i),
+        dir = i % 2 ? sign : -sign,
+        span = (46 - 5 * i + 6 * jx) * (0.08 + 0.92 * smooth(0, 1, age)),
+        curl = (42 + 12 * jz) * age,
+        lift = (58 + 9 * jy) * age;
+      r.box(axis(up), -up, span, 36, (x, y) => {
         const f = (x * dir) / span;
         if (f < 0 || f > 1) return 0;
-        const d = y + f * (58 - curl * f);
-        return Math.abs(d) < Math.max(r.pen, 2.6 * (1 - f))
+        const d = y + f * (lift - curl * f);
+        return Math.abs(d) < Math.max(r.pen, 2.6 * (1 - f) * age)
           ? ink(
               2,
               0,
               122 + d * 35,
-              angleByte(Math.atan2(2 * curl * f - 58, dir * span)),
+              angleByte(Math.atan2(2 * curl * f - lift, dir * span)),
             )
           : 0;
       });
@@ -143,32 +187,40 @@ export function foliage(
   }
   const basal = order === 4,
     paired = order === 2 || order === 3,
-    step = order === 0 || basal ? 2.399828 : Math.PI;
+    levels = paired ? Math.ceil(count / 2) : count,
+    step = order === 0 || basal ? 2.399828 : Math.PI,
+    pairedStep = order === 3 ? 2.094395 : 1.570796;
   let lengthScale = 1;
   if (form === 15) lengthScale = 0.26;
   else if (order === 5) lengthScale = 0.57;
   for (let i = count - 1; i >= 0; i--) {
     const level = paired ? i >> 1 : i,
-      f = level / (paired ? Math.ceil(count / 2) : count);
+      f = level / levels,
+      age = pose.leafAge(level, levels);
     const up = h * (basal ? 0.025 + 0.065 * f : 0.05 + 0.62 * f);
-    if (suppress && up < h * 0.17) continue;
-    const az =
-      phase +
-      (paired
-        ? level * (order === 3 ? 2.094395 : 1.570796) + (i % 2) * Math.PI
-        : step * i);
-    const side = Math.cos(az),
-      spread = Math.sign(side) * (0.23 + 0.77 * Math.abs(side));
-    const length =
-      (basal ? size - 6 + 8 * Math.sin(az) : size * (1 - 0.52 * f)) *
-      lengthScale;
-    const rise = (basal ? 0.23 + 0.74 * f : 0.4 + 0.34 * f) - 0.32 * droop;
-    const ax = length * spread,
-      ay = -length * (form === 10 ? 1.12 : rise),
+    if (age <= 0 || (suppress && up < h * 0.17)) continue;
+    const [jx, jy, jz] = organJitter(t.dna, i),
+      az =
+        phase +
+        0.24 * jy +
+        (paired ? level * pairedStep + (i % 2) * Math.PI : step * i),
+      side = Math.cos(az),
+      spread = sign * Math.sign(side) * (0.23 + 0.77 * Math.abs(side)),
+      length =
+        (basal ? size - 6 + 8 * Math.sin(az) : size * (1 - 0.52 * f)) *
+        lengthScale *
+        age *
+        (1 + 0.22 * jx),
+      rise = (basal ? 0.23 + 0.74 * f : 0.4 + 0.34 * f) - 0.32 * droop,
+      relax = smooth(0, 1, age),
+      ax = length * spread * (0.08 + 0.92 * relax),
+      ay =
+        length *
+        (-0.85 + relax * (0.85 - (form === 10 ? 1.12 : rise) + 0.22 * jz)),
       bx = axis(up),
       by = -up;
-    blade(r, t, bx, by, ax, ay, 109 + 32 * Math.sin(az) + 24 * f);
-    if (t.head.form === "pea" && (form === 3 || form === 4)) {
+    blade(r, t, bx, by, ax, ay, 109 + 32 * Math.sin(az) + 24 * f, age, jz);
+    if (age > 0.8 && t.head.form === "pea" && (form === 3 || form === 4)) {
       const dir = Math.sign(ax),
         x = bx + ax,
         y = by + ay;
@@ -179,6 +231,7 @@ export function foliage(
           : 0,
       );
     }
-    if (order === 3) blade(r, t, bx, by, ax * 0.5, -length * 0.83, 155);
+    if (order === 3)
+      blade(r, t, bx, by, ax * 0.5, -length * 0.83, 155, age, jz);
   }
 }

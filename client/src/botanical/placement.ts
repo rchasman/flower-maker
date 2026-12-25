@@ -1,7 +1,7 @@
 import type { AdornmentSpec } from "../spacetime/arrangements.ts";
 import type { PlantTraits } from "./traits.ts";
 import { ROOT_X, ROOT_Y, TILE_W, TILE_H, type Plate } from "./bake.ts";
-import { PlateCache, type SlottedPlate } from "./plates.ts";
+import { CAPACITY, PlateCache, type SlottedPlate } from "./plates.ts";
 import { bakeVesselPlates, vesselLayout } from "./vessel.ts";
 import { swayOffset } from "./wind.ts";
 import { grainAt } from "./noise.ts";
@@ -107,7 +107,19 @@ export function expandInstances(
       }
     output.push({ ...front, ...common, bend: 0, part: "vessel" });
   }
+  if (output.length > CAPACITY)
+    for (const instance of output) {
+      if (!cache.isResident(instance)) instance.tile = -1;
+    }
   return output;
+}
+export function instanceBounds({ plate, growth }: Instance) {
+  const b = plate.bounds;
+  const left = Math.ceil((b.minX - ROOT_X - 0.5) * growth);
+  const top = Math.ceil((b.minY - ROOT_Y - 0.5) * growth);
+  const right = Math.ceil((b.maxX - ROOT_X + 0.5) * growth);
+  const bottom = Math.ceil((b.maxY - ROOT_Y + 0.5) * growth);
+  return { left, top, right, bottom };
 }
 export function texelAt(localX: number, localY: number, growth: number) {
   return {

@@ -1,6 +1,14 @@
+import {
+  LIGHT_LABELS,
+  LIGHT_MODES,
+  isLightMode,
+  type LightMode,
+} from "../botanical/lighting.ts";
 import { WIND_LABELS, WIND_PRESETS, type WindPreset } from "../data/wind.ts";
 
 interface FieldBarProps {
+  lightMode: LightMode;
+  onLightChange: (m: LightMode) => void;
   windPreset: WindPreset;
   onWindChange: (p: WindPreset) => void;
   stemCount: number;
@@ -9,6 +17,8 @@ interface FieldBarProps {
 }
 
 export function FieldBar({
+  lightMode,
+  onLightChange,
   windPreset,
   onWindChange,
   stemCount,
@@ -33,6 +43,23 @@ export function FieldBar({
           ))}
         </div>
       </div>
+      <label className="field-bar__light">
+        Light
+        <select
+          className="field-select field-bar__light-select"
+          value={lightMode}
+          onChange={event => {
+            const mode = event.currentTarget.value;
+            if (isLightMode(mode)) onLightChange(mode);
+          }}
+        >
+          {LIGHT_MODES.map(mode => (
+            <option key={mode} value={mode}>
+              {LIGHT_LABELS[mode]}
+            </option>
+          ))}
+        </select>
+      </label>
       <span>
         {stemCount} {stemCount === 1 ? "stem" : "stems"}
       </span>
