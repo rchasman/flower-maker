@@ -5,11 +5,12 @@ import {
   groundLight,
   lightToneDelta,
   plantLight,
+  mixInk,
   type LightUniform,
 } from "./lighting.ts";
 import { grainAt } from "./noise.ts";
-import { instanceBounds } from "./placement.ts";
-import { clamp } from "./raster.ts";
+import { instanceBounds, type Instance } from "./placement.ts";
+import { clamp, hash } from "./raster.ts";
 import { swayOffset } from "./wind.ts";
 import type { Press, PressView, PressFrame } from "./press.ts";
 const perpX = Float32Array.from(
@@ -52,6 +53,7 @@ function engrave(
     (distance << 16) |
     (organ << 12) |
     (ramp << 8) |
+    (Number(m >>> 24 > 190 || Math.abs(qx - ROOT_X) < 3) << 4) |
     (Number(outline) << 2) |
     archival |
     8
@@ -59,21 +61,111 @@ function engrave(
 }
 const engravings = new WeakMap<
   Plate,
-  { seed: number; words: Uint32Array<ArrayBuffer> }
+  {
+    seed: number;
+    words: Uint32Array<ArrayBuffer>;
+    crownX: number;
+    crownY: number;
+  }
 >();
 export function engravedPlate(plate: Plate, seed: number) {
   const hit = engravings.get(plate);
-  if (hit?.seed === seed) return hit.words;
+  if (hit?.seed === seed) return hit;
   const words = new Uint32Array(TILE_W * TILE_H);
   const { bounds: b, texels } = plate;
+  let sumX = 0,
+    sumY = 0,
+    petals = 0;
   for (let y = b.minY; y <= b.maxY; y++)
     for (let x = b.minX; x <= b.maxX; x++) {
       const i = y * TILE_W + x,
         m = texels[i]!;
+      if (((m >>> 12) & 15) === 4) {
+        sumX += x;
+        sumY += y;
+        petals++;
+      }
       if (m) words[i] = engrave(m, x, y, seed, grainAt(x, y, seed));
     }
-  engravings.set(plate, { seed, words });
-  return words;
+  const engraving = {
+    seed,
+    words,
+    crownX: petals ? Math.round(sumX / petals) : ROOT_X,
+    crownY: petals ? Math.round(sumY / petals) : b.minY,
+  };
+  engravings.set(plate, engraving);
+  return engraving;
+}
+const patterns = [
+  "",
+  "Whole",
+  "Pulse",
+  "Veins",
+  "Spots",
+  "Edges",
+  "Rings",
+  "Stripes",
+  "Constellation",
+  "Fractal",
+];
+const pearls = [0xffc4acff, 0xff7ae4ff, 0xff96e6c1, 0xffffc6b9];
+
+// Quantize once per instance, before the CPU and GPU paths diverge.
+export function plantEffects(p: Instance, light?: LightUniform) {
+  const a = p.ambience;
+  const pattern = Math.max(0, patterns.indexOf(a?.bioPattern ?? ""));
+  const pulse = Math.round(clamp(p.pulse ?? 0) * 255);
+  // Untimed plate previews retain their original palette.
+  const strength = light ? Math.round(clamp(a?.iridescence ?? 0) * 255) : 0;
+  const phase =
+    strength && light ? (light[1]! + Math.round(p.bend * 2)) & 255 : 0;
+  return {
+    pattern,
+    pulse,
+    color: a?.bioColor ?? PALETTE[13]!,
+    strength,
+    phase,
+  };
+}
+function bioMask(
+  pattern: number,
+  pulse: number,
+  organ: number,
+  m: number,
+  rim: boolean,
+  qx: number,
+  qy: number,
+  engraving: ReturnType<typeof engravedPlate>,
+  phase: number,
+) {
+  switch (pattern) {
+    case 1:
+    case 2:
+      return organ < 4 ? pulse >> 1 : pulse;
+    case 3:
+      return m & 16 ? pulse : 0;
+    case 4:
+    case 8: {
+      const cell =
+        Math.imul(qx >> 1, 73856093) ^
+        Math.imul(qy >> 1, 19349663) ^
+        engraving.seed;
+      return (hash(cell) & 255) < 28 ? pulse : 0;
+    }
+    case 5:
+      return rim ? pulse : 0;
+    case 6: {
+      const dx = qx - engraving.crownX,
+        dy = qy - engraving.crownY;
+      return ((dx * dx + dy * dy - phase) & 63) < 16 ? pulse : 0;
+    }
+    case 7:
+      return ((qx + qy + (phase >> 1)) & 15) < 5 ? pulse : 0;
+    case 9:
+      return (((qx ^ qy) + (phase >> 1)) & 15) < 5 ? pulse : 0;
+    default:
+      return 0;
+  }
 }
 function resolve(
   m: number,
@@ -84,6 +176,8 @@ function resolve(
   y: number,
   grain: number,
   light: LightUniform,
+  effects: ReturnType<typeof plantEffects>,
+  engraving: ReturnType<typeof engravedPlate>,
 ) {
   const mode = light[0]!,
     organ = (m >>> 12) & 15,
@@ -91,7 +185,11 @@ function resolve(
   const { texels, ramps } = plate;
   const i = qy * TILE_W + qx;
   const rim =
-    (mode === 1 || mode === 4 || mode === 5) &&
+    (mode === 1 ||
+      mode === 4 ||
+      mode === 5 ||
+      effects.pattern === 5 ||
+      (effects.strength > 0 && organ === 4)) &&
     (qx === 0 ||
       qy === 0 ||
       qx === TILE_W - 1 ||
@@ -100,11 +198,23 @@ function resolve(
       !texels[i + 1] ||
       !texels[i - TILE_W] ||
       !texels[i + TILE_W]);
-  const delta = lightToneDelta(mode, x, y, organ, ramp, rim, light);
+  const { pattern, pulse, color, strength, phase } = effects;
+  const mask =
+    pattern && pulse && organ >= 2
+      ? bioMask(pattern, pulse, organ, m, rim, qx, qy, engraving, light[1]!)
+      : 0;
+  const delta =
+    lightToneDelta(mode, x, y, organ, ramp, rim, light) - ((mask * 320) >> 8);
   const step =
     delta === 0 ? m & 3 : clamp(((m >> 16) + 3 * delta + 1023) >> 10, 0, 3);
   const c = m & 4 && delta >= 0 ? PALETTE[6]! : ramps[4 * ramp + step]!;
-  return plantLight(c, x, y, organ, ramp, rim, grain, light);
+  let ink = plantLight(c, x, y, organ, ramp, rim, grain, light);
+  if (grain < (mask * 160) >> 8) ink = mixInk(ink, color, (mask * 190) >> 8);
+  if (strength && organ === 4 && (rim || grain < (strength * 96) >> 8)) {
+    const pearl = pearls[((qx + qy * 2 + phase) >> 3) & 3]!;
+    ink = mixInk(ink, pearl, (strength * 140) >> 8);
+  }
+  return ink;
 }
 export function composeFrame(
   outPixels: Uint32Array,
@@ -125,7 +235,8 @@ export function composeFrame(
       plate = plates[p.tile] ?? p.plate,
       { growth, alpha, seed } = p;
     if (growth <= 0 || alpha <= 0) continue;
-    const texels = engravedPlate(plate, seed);
+    const engraving = engravedPlate(plate, seed);
+    const effects = plantEffects(p, frame.light);
     const { left, top, right, bottom } = instanceBounds(p);
     for (let v = top; v < bottom; v++) {
       const y = p.footY + sy + v;
@@ -134,7 +245,7 @@ export function composeFrame(
         x0 = p.footX + sx + swayOffset(p.bend, plate.reach * growth, -v);
       for (let u = Math.max(left, -x0); u < Math.min(right, width - x0); u++) {
         const qx = ROOT_X + Math.floor(u / growth + 0.5),
-          m = texels[qy * TILE_W + qx]!;
+          m = engraving.words[qy * TILE_W + qx]!;
         if (!m) continue;
         const grain = grainAt(qx, qy, seed);
         if (grain >= alpha) continue;
@@ -152,6 +263,8 @@ export function composeFrame(
                 y,
                 Math.floor(grain * 256),
                 light,
+                effects,
+                engraving,
               );
       }
     }

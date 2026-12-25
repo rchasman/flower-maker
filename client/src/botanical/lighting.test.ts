@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { BIO_PATTERNS } from "../data/flower-enums.ts";
+import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
 import { composeFrame } from "./canvasPress.ts";
 import { PALETTE } from "./inks.ts";
 import {
@@ -26,11 +28,11 @@ const marks = [
 function uniform(mode: LightMode, time = 0) {
   return packLightUniform({ mode, time, pointerX: 20, pointerY: 24, ...view });
 }
-function render(mode?: LightMode, time = 0) {
+function render(mode?: LightMode, time = 0, flowers = instances) {
   const pixels = new Uint32Array(ground.length);
   const visibility = new Uint32Array(ground.length);
   composeFrame(pixels, visibility, view, ground, cache.plates, {
-    instances,
+    instances: flowers,
     marks,
     light: mode && uniform(mode, time),
   });
@@ -115,3 +117,38 @@ test("a full frame retains the first flower when a later plate reuses its tile",
   );
   expect(pixels).toEqual(render("eclipse").pixels);
 });
+
+const flower = instances[0]!;
+function petalAt(index: number) {
+  const x = ROOT_X + (index % view.width) - flower.footX;
+  const y = ROOT_Y + Math.floor(index / view.width) - flower.footY;
+  return ((flower.plate.texels[y * TILE_W + x]! >>> 12) & 15) === 4;
+}
+for (const bioPattern of [...BIO_PATTERNS, ""]) {
+  test(`${bioPattern || "iridescence"} animates opaque petals but not marks`, () => {
+    const ambience = {
+      ...flower.ambience!,
+      bioPattern,
+      bioColor: 0xfffedd33,
+      iridescence: bioPattern ? 0 : 1,
+    };
+    const draw = (time: number, pulse: number) =>
+      render("archival", time, [{ ...flower, ambience, pulse }]);
+    const original = render();
+    const { pixels, visibility } = draw(0, 1);
+    expect(
+      pixels.some((c, i) => c !== original.pixels[i] && petalAt(i)),
+    ).toBeTrue();
+    expect(pixels).toEqual(draw(0, 1).pixels);
+    expect(visibility).toEqual(original.visibility);
+    expect(pixels.every(c => c >>> 24 === 255)).toBeTrue();
+    for (const mark of marks) expect(pixels[mark.index]).toBe(mark.color);
+    const later = draw(1, 0.3).pixels;
+    expect(pixels.some((c, i) => c !== later[i] && petalAt(i))).toBeTrue();
+    if (bioPattern) expect(draw(0, 0).pixels).toEqual(original.pixels);
+    else
+      expect(
+        pixels.every((c, i) => c === original.pixels[i] || petalAt(i)),
+      ).toBeTrue();
+  });
+}

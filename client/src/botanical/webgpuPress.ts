@@ -1,6 +1,6 @@
 import { getGpu } from "../gpu/gpu.ts";
 import { ARCHIVAL_LIGHT } from "./lighting.ts";
-import { composeFrame, engravedPlate } from "./canvasPress.ts";
+import { composeFrame, engravedPlate, plantEffects } from "./canvasPress.ts";
 import { instanceBounds } from "./placement.ts";
 import { swayOffset } from "./wind.ts";
 import { NOISE } from "./noise.ts";
@@ -9,6 +9,8 @@ import { TILE_W, TILE_H, ROOT_X, ROOT_Y } from "./bake.ts";
 import type { Press, PressView } from "./press.ts";
 import pressSource from "./shaders/press.wgsl?raw";
 import blitSource from "./shaders/blit.wgsl?raw";
+
+const PLANT_WORDS = 12;
 
 async function compile(device: GPUDevice, format: GPUTextureFormat) {
   device.pushErrorScope("validation");
@@ -233,7 +235,7 @@ export async function tryCreateWebGpuPress(
       );
       // Geometry is sampled on the CPU once per column and row, not per pixel.
       // This preserves the same half-pixel decisions for scale and wind on all GPUs.
-      const headers = 11 * instances.length;
+      const headers = PLANT_WORDS * instances.length;
       const bounds = instances.map(instanceBounds);
       let size = headers,
         maxWidth = 1,
@@ -254,31 +256,42 @@ export async function tryCreateWebGpuPress(
       let cursor = headers;
       for (let i = 0; !overflow && i < instances.length; i++) {
         const p = instances[i]!,
-          k = 11 * i;
+          k = PLANT_WORDS * i;
         const { left, top, right, bottom } = bounds[i]!;
         const { tile, seed, growth, plate } = p;
         words[k + 6] = 0;
         if (growth <= 0 || p.alpha <= 0 || right <= left || bottom <= top)
           continue;
+        const engraving = engravedPlate(plate, seed);
         if (seeds[tile] !== seed) {
           device.queue.writeBuffer(
             plates,
             tile * TILE_W * TILE_H * 4,
-            engravedPlate(plate, seed),
+            engraving.words,
           );
           seeds[tile] = seed;
         }
         words[k] = p.footX + Math.round(shakeX);
         words[k + 1] = p.footY + Math.round(shakeY);
-        words[k + 2] = tile;
+        words[k + 2] =
+          tile | (engraving.crownX << 8) | (engraving.crownY << 16);
         words[k + 3] = seed;
         words[k + 4] = left;
         words[k + 5] = top;
         words[k + 6] = right - left;
         words[k + 7] = bottom - top;
         words[k + 8] = cursor;
-        words[k + 9] = Math.ceil(p.alpha * 256 - 0.5);
-        words[k + 10] = Math.ceil(p.glow * 0.38 * 256 - 0.5);
+        // Alpha can reach 256. Keep it in the low half of the threshold word.
+        const alpha = Math.ceil(p.alpha * 256 - 0.5);
+        const glow = Math.ceil(p.glow * 0.38 * 256 - 0.5);
+        const { pattern, pulse, color, strength, phase } = plantEffects(
+          p,
+          frame.light,
+        );
+        words[k + 9] = alpha | (glow << 16);
+        words[k + 10] =
+          pulse | (pattern << 8) | (phase << 16) | (strength << 24);
+        words[k + 11] = color;
         for (let u = left; u < right; u++)
           words[cursor++] = ROOT_X + Math.floor(u / growth + 0.5);
         for (let v = top; v < bottom; v++) {
