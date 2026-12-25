@@ -1,12 +1,11 @@
 /**
- * Merge particle effect — triggered when two flowers combine.
+ * Merge particle effect triggered when two flowers combine.
  *
  * Spawns a burst of colored particles at the merge point,
  * arcing outward then fading. Uses the dominant colors of both
  * parent flowers.
  *
- * This is a pure data model — the PixiJS renderer reads it
- * each frame and draws the particles.
+ * The botanical press stamps these particles as pixel marks each frame.
  */
 
 export interface Particle {
@@ -16,7 +15,7 @@ export interface Particle {
   vy: number;
   life: number; // 0.0 = dead, 1.0 = just spawned
   maxLife: number;
-  color: number; // hex color for PixiJS tint
+  color: number; // particle tint in 0xRRGGBB order
   scale: number;
   spinSpeed: number; // radial velocity for spiral motion
 }

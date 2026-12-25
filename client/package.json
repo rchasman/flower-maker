@@ -10,11 +10,10 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@pixi/react": "^8.0.5",
     "@vgpu/wgsl": "^0.5.0",
+    "geist": "^1.10.0",
     "motion": "^13.4.0",
     "oidc-client-ts": "^3.5.0",
-    "pixi.js": "^8.21.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-oidc-context": "^3.3.1",
