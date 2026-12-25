@@ -46,26 +46,34 @@ describe("flower-enums", () => {
 });
 
 describe("templates", () => {
-  test("lists 45 templates", () => {
-    expect(TEMPLATES.length).toBe(45);
+  test("lists 65 templates", () => {
+    expect(TEMPLATES).toHaveLength(65);
   });
 
-  test.each(TEMPLATES.map(t => [t.name, t.family] as const))(
+  test.each(TEMPLATES.map<[string, string]>(t => [t.name, t.family]))(
     "%s has a family from FLOWER_FAMILIES",
     (_, family) => {
       expect(isVariant(FLOWER_FAMILIES, family)).toBe(true);
     },
   );
 
-  test.each(TEMPLATES.map(t => [t.name, t.genus, t.epithet] as const))(
+  test.each(
+    TEMPLATES.map<[string, string, string]>(t => [t.name, t.genus, t.epithet]),
+  )(
     "%s has a capitalised one word genus and a lowercase or empty epithet",
     (_, genus, epithet) => {
       expect(genus).toMatch(/^[A-Z][a-z]+$/);
-      expect(epithet).toMatch(/^[a-z]*$/);
+      expect(epithet).toMatch(/^(?:[a-z]+(?:-[a-z]+)*)?$/);
     },
   );
 
-  test.each(TEMPLATES.map(t => [t.name, t.scientific, t.genus] as const))(
+  test.each(
+    TEMPLATES.map<[string, string, string]>(t => [
+      t.name,
+      t.scientific,
+      t.genus,
+    ]),
+  )(
     "%s shows its genus in the scientific display name",
     (_, scientific, genus) => {
       expect(scientific.split(" ")).toContain(genus);
@@ -73,9 +81,9 @@ describe("templates", () => {
   );
 
   test.each(
-    TEMPLATES.filter(t => t.inflorescence !== undefined).map(
-      t => [t.name, t.inflorescence] as const,
-    ),
+    TEMPLATES.filter(t => t.inflorescence !== undefined).map<
+      [string, string | undefined]
+    >(t => [t.name, t.inflorescence]),
   )("%s has an inflorescence from INFLORESCENCE_KINDS", (_, kind) => {
     expect(isVariant(INFLORESCENCE_KINDS, kind)).toBe(true);
   });
@@ -114,6 +122,13 @@ describe("templates", () => {
       "Spray Mum",
       "Matsumoto Aster",
       "Solidaster",
+      "Lavender",
+      "Columbine",
+      "Foxglove",
+      "Bleeding Heart",
+      "Wisteria",
+      "Bluebell",
+      "Sundew",
     ]);
   });
 });

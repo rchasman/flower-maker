@@ -4,6 +4,13 @@
 
 import type { FlowerFamily, InflorescenceKind } from "./flower-enums.ts";
 
+export type TemplateCategory =
+  | "focal"
+  | "standard"
+  | "accent"
+  | "spray"
+  | "wild";
+
 export interface TemplateInfo {
   name: string;
   /** The display name, which may carry a hybrid marker or a trade descriptor. */
@@ -16,7 +23,9 @@ export interface TemplateInfo {
   colors: string[];
   occasions: string[];
   season: string;
-  category: "focal" | "standard" | "accent" | "spray";
+  category: TemplateCategory;
+  /** Distinctive morphology when a family profile alone is not enough. */
+  description?: string;
 }
 
 export const TEMPLATES: TemplateInfo[] = [
@@ -573,26 +582,263 @@ export const TEMPLATES: TemplateInfo[] = [
     season: "Summer-Fall",
     category: "spray",
   },
+  {
+    name: "Daffodil",
+    scientific: "Narcissus pseudonarcissus",
+    genus: "Narcissus",
+    epithet: "pseudonarcissus",
+    family: "Amaryllidaceae",
+    colors: ["Yellow", "White", "Orange"],
+    occasions: ["Get Well", "Thank You"],
+    season: "Spring",
+    category: "standard",
+  },
+  {
+    name: "Magnolia",
+    scientific: "Magnolia grandiflora",
+    genus: "Magnolia",
+    epithet: "grandiflora",
+    family: "Magnoliaceae",
+    colors: ["Ivory", "White"],
+    occasions: ["Anniversary", "Sympathy"],
+    season: "Spring-Summer",
+    category: "focal",
+  },
+  {
+    name: "Camellia",
+    scientific: "Camellia japonica",
+    genus: "Camellia",
+    epithet: "japonica",
+    family: "Invented",
+    description:
+      "A formal double rosette of rounded, overlapping waxy petals against glossy, finely serrated evergreen leaves.",
+    colors: ["Pink", "Red", "White"],
+    occasions: ["Anniversary", "Love & Romance"],
+    season: "Winter-Spring",
+    category: "focal",
+  },
+  {
+    name: "Anemone",
+    scientific: "Anemone coronaria",
+    genus: "Anemone",
+    epithet: "coronaria",
+    family: "Ranunculaceae",
+    colors: ["Red", "Purple", "White", "Blue"],
+    occasions: ["Birthday", "Thank You"],
+    season: "Spring",
+    category: "standard",
+  },
+  {
+    name: "Lavender",
+    scientific: "Lavandula angustifolia",
+    genus: "Lavandula",
+    epithet: "angustifolia",
+    family: "Lamiaceae",
+    inflorescence: "Spike",
+    colors: ["Lavender", "Purple", "White"],
+    occasions: ["Get Well", "Sympathy"],
+    season: "Summer",
+    category: "accent",
+  },
+  {
+    name: "Poppy",
+    scientific: "Papaver rhoeas",
+    genus: "Papaver",
+    epithet: "rhoeas",
+    family: "Papaveraceae",
+    colors: ["Red", "Pink", "White"],
+    occasions: ["Sympathy", "Remembrance"],
+    season: "Spring-Summer",
+    category: "wild",
+  },
+  {
+    name: "Columbine",
+    scientific: "Aquilegia vulgaris",
+    genus: "Aquilegia",
+    epithet: "vulgaris",
+    family: "Ranunculaceae",
+    inflorescence: "Spray",
+    colors: ["Purple", "Blue", "Pink", "White"],
+    occasions: ["Birthday", "Thank You"],
+    season: "Spring-Summer",
+    category: "wild",
+  },
+  {
+    name: "Foxglove",
+    scientific: "Digitalis purpurea",
+    genus: "Digitalis",
+    epithet: "purpurea",
+    family: "Plantaginaceae",
+    inflorescence: "Raceme",
+    colors: ["Pink", "Purple", "White"],
+    occasions: ["Congratulations", "Birthday"],
+    season: "Summer",
+    category: "wild",
+  },
+  {
+    name: "Water Lily",
+    scientific: "Nymphaea alba",
+    genus: "Nymphaea",
+    epithet: "alba",
+    family: "Nymphaeaceae",
+    colors: ["White", "Yellow"],
+    occasions: ["Sympathy", "Anniversary"],
+    season: "Summer",
+    category: "wild",
+  },
+  {
+    name: "Lotus",
+    scientific: "Nelumbo nucifera",
+    genus: "Nelumbo",
+    epithet: "nucifera",
+    family: "Nymphaeaceae",
+    colors: ["Pink", "White"],
+    occasions: ["Congratulations", "Sympathy"],
+    season: "Summer",
+    category: "wild",
+  },
+  {
+    name: "Bird of Paradise",
+    scientific: "Strelitzia reginae",
+    genus: "Strelitzia",
+    epithet: "reginae",
+    family: "Invented",
+    description:
+      "A horizontal beak-like green spathe carries upright orange sepals and a narrow blue tongue.",
+    colors: ["Orange", "Blue"],
+    occasions: ["Congratulations", "Birthday"],
+    season: "Year-round",
+    category: "wild",
+  },
+  {
+    name: "Bleeding Heart",
+    scientific: "Lamprocapnos spectabilis",
+    genus: "Lamprocapnos",
+    epithet: "spectabilis",
+    family: "Papaveraceae",
+    inflorescence: "Raceme",
+    colors: ["Pink", "White"],
+    occasions: ["Love & Romance", "Sympathy"],
+    season: "Spring",
+    category: "wild",
+  },
+  {
+    name: "Passionflower",
+    scientific: "Passiflora caerulea",
+    genus: "Passiflora",
+    epithet: "caerulea",
+    family: "Passifloraceae",
+    colors: ["Blue", "White", "Purple"],
+    occasions: ["Anniversary", "Love & Romance"],
+    season: "Summer-Fall",
+    category: "wild",
+  },
+  {
+    name: "Protea",
+    scientific: "Protea cynaroides",
+    genus: "Protea",
+    epithet: "cynaroides",
+    family: "Proteaceae",
+    colors: ["Pink", "Red", "White"],
+    occasions: ["Congratulations", "Anniversary"],
+    season: "Fall-Spring",
+    category: "wild",
+  },
+  {
+    name: "Wisteria",
+    scientific: "Wisteria sinensis",
+    genus: "Wisteria",
+    epithet: "sinensis",
+    family: "Fabaceae",
+    inflorescence: "Raceme",
+    colors: ["Lavender", "Purple", "White"],
+    occasions: ["Anniversary", "Love & Romance"],
+    season: "Spring",
+    category: "wild",
+  },
+  {
+    name: "Bluebell",
+    scientific: "Hyacinthoides non-scripta",
+    genus: "Hyacinthoides",
+    epithet: "non-scripta",
+    family: "Asparagaceae",
+    inflorescence: "Raceme",
+    colors: ["Blue", "Lavender", "White"],
+    occasions: ["Thank You", "Sympathy"],
+    season: "Spring",
+    category: "wild",
+  },
+  {
+    name: "Morning Glory",
+    scientific: "Ipomoea purpurea",
+    genus: "Ipomoea",
+    epithet: "purpurea",
+    family: "Convolvulaceae",
+    colors: ["Purple", "Blue", "Pink", "White"],
+    occasions: ["Birthday", "Get Well"],
+    season: "Summer-Fall",
+    category: "wild",
+  },
+  {
+    name: "Maidenhair Fern",
+    scientific: "Adiantum capillus-veneris",
+    genus: "Adiantum",
+    epithet: "capillus-veneris",
+    family: "Invented",
+    description:
+      "A wiry black stipe branches into delicate fan-shaped green leaflets, with no flowers.",
+    colors: ["Green"],
+    occasions: ["Get Well", "Thank You"],
+    season: "Year-round",
+    category: "wild",
+  },
+  {
+    name: "Sundew",
+    scientific: "Drosera capensis",
+    genus: "Drosera",
+    epithet: "capensis",
+    family: "Invented",
+    inflorescence: "Raceme",
+    description:
+      "Long strap leaves curl inward, edged with red tentacles tipped in sparkling droplets.",
+    colors: ["Pink", "Red", "Green"],
+    occasions: ["Birthday", "Congratulations"],
+    season: "Summer",
+    category: "wild",
+  },
+  {
+    name: "Echeveria",
+    scientific: "Echeveria elegans",
+    genus: "Echeveria",
+    epithet: "elegans",
+    family: "Cactaceae",
+    colors: ["Green", "Silver", "Pink"],
+    occasions: ["Thank You", "Birthday"],
+    season: "Spring-Summer",
+    category: "wild",
+  },
 ];
 
-const CATEGORY_LABELS: Record<TemplateInfo["category"], string> = {
+const CATEGORY_LABELS: Record<TemplateCategory, string> = {
   focal: "Focal",
   standard: "Standard",
   accent: "Accent / Filler",
   spray: "Spray / Pom",
+  wild: "Wild & Rare",
 };
 
 /** Group templates by category for display. */
 export function templatesByCategory(): {
   label: string;
-  category: TemplateInfo["category"];
+  category: TemplateCategory;
   templates: TemplateInfo[];
 }[] {
-  const categories: TemplateInfo["category"][] = [
+  const categories: TemplateCategory[] = [
     "focal",
     "standard",
     "accent",
     "spray",
+    "wild",
   ];
   return categories.map(cat => ({
     label: CATEGORY_LABELS[cat],
@@ -629,6 +875,8 @@ export const templatePrompt = (template: TemplateInfo): string => {
     : primary?.toLowerCase();
   return (
     `One single cut stem of ${template.name} (${template.scientific}, family ${template.family}${inflorescence}), ` +
-    `exactly one stem with its own leaves, blooms in ${colour}, standing upright and centred in the frame. ${ART_STYLE}`
+    `exactly one stem with its own leaves, blooms in ${colour}, standing upright and centred in the frame. ` +
+    (template.description ? `${template.description} ` : "") +
+    ART_STYLE
   );
 };

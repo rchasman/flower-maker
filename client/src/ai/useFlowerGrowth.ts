@@ -9,6 +9,7 @@ import type {
   FlowerPartOverride,
 } from "../spacetime/types.ts";
 import { generateFlower, type Answer } from "./generateFlower.ts";
+import { CLAIMED_ONTO, computeOntogenyTarget } from "./ontogenyTarget.ts";
 import type { Growth, GrowInput } from "./growthTypes.ts";
 
 type Specs = readonly Pick<FlowerSpec, "sessionId" | "spec">[];
@@ -101,7 +102,10 @@ interface GrowthOptions {
   ownSessions: readonly Pick<FlowerSession, "id" | "prompt" | "flowerCount">[];
   specs: Specs;
   overrides: Overrides;
-  onSpecMapChange: (map: Map<number, string>) => void;
+  onSpecMapChange: (
+    map: Map<number, string>,
+    ontogeny: ReadonlyMap<number, number>,
+  ) => void;
 }
 
 interface Stream {
@@ -109,6 +113,7 @@ interface Stream {
   prompt: string;
   existing: Set<number>;
   sid: number | null;
+  target: number;
   partial?: string;
   lastSent?: string;
   wake?: () => void;
@@ -117,7 +122,15 @@ interface Stream {
 
 function sendPartial(conn: GrowthConnection | null, stream: Stream) {
   const { sid, partial } = stream;
-  if (!conn || sid === null || !partial || partial === stream.lastSent) return;
+  // Only the authoritative save writes the final snapshot.
+  if (
+    stream.target === 1 ||
+    !conn ||
+    sid === null ||
+    !partial ||
+    partial === stream.lastSent
+  )
+    return;
   stream.lastSent = partial;
   // A later snapshot or the authoritative final write can recover a missed preview.
   void conn.reducers
@@ -145,6 +158,10 @@ export function useFlowerGrowth(options: GrowthOptions) {
   latest.current = options;
   const streams = useRef(new Set<Stream>());
   const claimed = useRef(new Set<number>());
+  const ontogenyRef = useRef(new Map<number, number>());
+  const [ontogeny, setOntogeny] = useState<ReadonlyMap<number, number>>(
+    () => new Map(),
+  );
   const previews = useRef(new Map<number, string>());
   const { conn, ownSessions, specs, overrides } = options;
   const [specMap, setSpecMap] = useState<Map<number, string>>(() =>
@@ -156,8 +173,10 @@ export function useFlowerGrowth(options: GrowthOptions) {
       previews.current,
       latest.current.overrides,
     );
+    const targets = new Map(ontogenyRef.current);
+    setOntogeny(targets);
     setSpecMap(map);
-    latest.current.onSpecMapChange(map);
+    latest.current.onSpecMapChange(map, targets);
   }, []);
 
   // createSession returns no id. Each concurrent request claims one new matching row.
@@ -173,6 +192,8 @@ export function useFlowerGrowth(options: GrowthOptions) {
     if (!row) return;
     stream.sid = Number(row.id);
     claimed.current.add(stream.sid);
+    // A subscription can arrive after the first answers. Keep their progress.
+    if (stream.target < 1) ontogenyRef.current.set(stream.sid, stream.target);
     if (stream.partial) previews.current.set(stream.sid, stream.partial);
     stream.wake?.();
   }, []);
@@ -185,12 +206,11 @@ export function useFlowerGrowth(options: GrowthOptions) {
         !ownSessions.some(s => Number(s.id) === stream.sid)
       ) {
         streams.current.delete(stream);
+        ontogenyRef.current.delete(stream.sid);
         stream.controller.abort();
         stream.wake?.();
         dispatch({ type: "cancel", id: stream.id });
-        continue;
       }
-      sendPartial(latest.current.conn, stream);
     }
     // Keep final previews through the gap between reducer success and subscription echo.
     for (const [sid, spec] of previews.current) {
@@ -201,6 +221,8 @@ export function useFlowerGrowth(options: GrowthOptions) {
         previews.current.delete(sid);
     }
     publish();
+    // A late claim must publish its mask before a spec insert can place a body.
+    for (const stream of streams.current) sendPartial(conn, stream);
   }, [conn, ownSessions, specs, overrides, publish, claim]);
 
   useEffect(
@@ -213,6 +235,14 @@ export function useFlowerGrowth(options: GrowthOptions) {
       streams.current.clear();
       previews.current.clear();
       claimed.current.clear();
+      if (ontogenyRef.current.size) {
+        ontogenyRef.current.clear();
+        const { specs, overrides, onSpecMapChange } = latest.current;
+        onSpecMapChange(
+          buildSpecMap(specs, previews.current, overrides),
+          new Map(),
+        );
+      }
     },
     [],
   );
@@ -227,6 +257,7 @@ export function useFlowerGrowth(options: GrowthOptions) {
         prompt: input.prompt,
         existing: new Set(ownSessions.map(s => Number(s.id))),
         sid: null,
+        target: CLAIMED_ONTO,
         controller: new AbortController(),
       };
       streams.current.add(stream);
@@ -237,6 +268,7 @@ export function useFlowerGrowth(options: GrowthOptions) {
           await new Promise<void>(resolve => {
             const timeout = setTimeout(() => {
               claim(stream);
+              if (stream.sid !== null) publish();
               resolve();
             }, 3000);
             stream.wake = () => {
@@ -262,12 +294,23 @@ export function useFlowerGrowth(options: GrowthOptions) {
             model,
             signal,
             onSnapshot: snapshot => {
-              if (snapshot.done || signal.aborted) return;
+              if (signal.aborted) return;
               dispatch({ type: "progress", id, answers: snapshot.answers });
               claim(stream);
               stream.partial = snapshot.spec;
-              if (stream.sid !== null)
+              stream.target = Math.max(
+                stream.target,
+                computeOntogenyTarget(
+                  snapshot.stage,
+                  snapshot.answers,
+                  snapshot.done,
+                ),
+              );
+              if (stream.sid !== null) {
+                if (snapshot.done) ontogenyRef.current.delete(stream.sid);
+                else ontogenyRef.current.set(stream.sid, stream.target);
                 previews.current.set(stream.sid, snapshot.spec);
+              }
               publish();
               sendPartial(latest.current.conn, stream);
             },
@@ -277,8 +320,6 @@ export function useFlowerGrowth(options: GrowthOptions) {
           if (signal.aborted) return;
           if (sid === null) throw new Error(error);
           stream.partial = undefined;
-          previews.current.set(sid, result.spec);
-          publish();
           const current = latest.current.conn;
           if (!current) throw new Error(error);
           await current.reducers.updateFlowerSpec({
@@ -298,12 +339,12 @@ export function useFlowerGrowth(options: GrowthOptions) {
           if (signal.aborted) return;
           dispatch({ type: "failed", id, error });
           stream.partial = undefined;
-          if (!created) return;
-          const sid = stream.wake ? stream.sid : await waitForSid();
+          const sid = !created || stream.wake ? stream.sid : await waitForSid();
           if (sid !== null && !signal.aborted) {
+            ontogenyRef.current.delete(sid);
             previews.current.delete(sid);
             publish();
-            deleteUnmerged(latest.current, sid);
+            if (created) deleteUnmerged(latest.current, sid);
           }
         } finally {
           streams.current.delete(stream);
@@ -323,5 +364,6 @@ export function useFlowerGrowth(options: GrowthOptions) {
     grow,
     dismissGrowth,
     specMap,
+    ontogeny,
   };
 }
