@@ -7,7 +7,6 @@ import {
   angleByte,
   fract,
   ink,
-  oval,
   tau,
 } from "./raster.ts";
 import type { PlantTraits } from "./traits.ts";
@@ -24,7 +23,11 @@ function blade(
   age: number,
   jz: number,
 ) {
-  const { form, serration, variegation } = t.leaves;
+  const { form, serration, variegation, veins } = t.leaves;
+  const dew = t.ambience.nectary;
+  const edge = variegation === "Edge" || variegation === "Edged";
+  const striped = variegation === "Stripe" || variegation === "Striped";
+  const spotted = variegation === "Splash" || variegation === "Spotted";
   const bow = ax * (0.35 + 0.3 * jz + 0.9 * (1 - age));
   const len = Math.hypot(ax, ay),
     ux = ax / len,
@@ -43,7 +46,8 @@ function blade(
         d = Math.abs(y),
         arch = 4 * x * (1 - x),
         rib = d < r.pen;
-      let w = 0.16 * len * arch,
+      let margin = Infinity,
+        w = 0.16 * len * arch,
         tone = shade + (y * ux < 0 ? -22 : 32);
       switch (form) {
         case 0:
@@ -86,16 +90,10 @@ function blade(
             sy = d / len,
             n = form === 7 ? 2 : 3,
             a = (Math.round((Math.atan2(sy, sx) * n) / 1.55) * 1.55) / n;
-          if (
-            !rib &&
-            !oval(
-              sx * Math.cos(a) + sy * Math.sin(a) - 0.38,
-              sy * Math.cos(a) - sx * Math.sin(a),
-              0.39,
-              0.13,
-            )
-          )
-            return 0;
+          const along = (sx * Math.cos(a) + sy * Math.sin(a) - 0.38) / 0.39;
+          const across = (sy * Math.cos(a) - sx * Math.sin(a)) / 0.13;
+          margin = (1 - along * along - across * across) * len * 0.065;
+          if (!rib && margin < 0) return 0;
           w = len;
           break;
         }
@@ -107,18 +105,34 @@ function blade(
       if (serration !== "None")
         w *= 1 - (serration === "Fine" ? 0.08 : 0.19) * fract(x * 13);
       if (d > Math.max(w, r.pen)) return 0;
-      if (rib) tone = shade - 48;
-      else if (w - d < 0.8) tone += 50;
+      margin = Math.min(margin, w - d);
+      const branch = (x - (d * 0.68) / len) * 7;
+      const net = veins === "Reticulate" || veins === "Anastomosing";
+      const veinLine =
+        veins === "Parallel" ? fract(d * 0.37) < 0.15 : fract(branch) < 0.13;
+      if (rib && veins !== "None") tone = shade - 48;
+      else if (margin < 0.8) tone += 50;
       else if (
-        (form === 2 || form === 8 || form === 9) &&
-        fract((x - (d * 0.68) / len) * 7) < 0.13
+        veins !== "None" &&
+        (veins || form === 2 || form === 8 || form === 9) &&
+        (veinLine || (net && fract((x + d / len) * 9) < 0.1))
       )
         tone -= 40;
+      if (
+        dew > 0.3 &&
+        margin < 1.5 &&
+        age > 0.65 &&
+        grainAt(qx, qy, t.seed) < dew * 0.14
+      )
+        return ink(2, 0, 255, vein, 255 * dew);
       const mark =
-        (variegation === "Edge" && w - d < 1.5) ||
+        (edge && margin < 1.5) ||
         (variegation === "Center" && d < w * 0.28) ||
-        (variegation === "Stripe" && fract(d * 0.32) < 0.3) ||
-        (variegation === "Splash" && grainAt(qx, qy, t.seed) < 0.22);
+        (striped && fract(d * 0.28 + 0.25 * x) < 0.34) ||
+        (spotted &&
+          (fract(branch) - 0.5) ** 2 + (fract(d * 0.21) - 0.5) ** 2 < 0.068) ||
+        (variegation === "Marbled" &&
+          fract(branch + 0.36 * Math.sin(y * 1.3 + x * 13)) < 0.32);
       return ink(2, mark ? 7 : 0, tone, vein);
     },
   );

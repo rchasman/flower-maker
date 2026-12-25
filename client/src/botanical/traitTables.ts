@@ -98,8 +98,37 @@ export type Habit =
   | "horsetail"
   | "reed"
   | "moss"
-  | "salicornia";
+  | "salicornia"
+  | "pitcher"
+  | "flytrap"
+  | "cactus"
+  | "ghost_pipe"
+  | "monstera"
+  | "bonsai"
+  | "agave"
+  | "bamboo";
+
 export function habitFor(identity: string): Habit {
+  if (/nepenthes|sarracenia|pitcher/i.test(identity)) return "pitcher";
+  if (/dionaea|flytrap|venus[ -]?fly/i.test(identity)) return "flytrap";
+  if (/monotropa|ghost[ -]?pipe/i.test(identity)) return "ghost_pipe";
+  if (
+    /echeveria|sempervivum|succulent|crassulaceae|haworthia|\brosette\b/i.test(
+      identity,
+    )
+  )
+    return "rosette";
+  if (
+    /cactus|cactaceae|opuntia|prickly[ -]?pear|cereus|saguaro|epiphyllum/i.test(
+      identity,
+    )
+  )
+    return "cactus";
+  if (/monstera|philodendron|split[ -]?leaf/i.test(identity)) return "monstera";
+  if (/sakura|cherry[ -]?blossom|ginkgo|bonsai|prunus/i.test(identity))
+    return "bonsai";
+  if (/agave|aloe|yucca/i.test(identity)) return "agave";
+  if (/bamboo|phyllostachys|bambusa/i.test(identity)) return "bamboo";
   if (/nymphaea|nelumbo|water[ -]?lil(?:y|ies)|lotus/i.test(identity))
     return "waterlily";
   if (/equisetum|horsetail/i.test(identity)) return "horsetail";
@@ -107,18 +136,25 @@ export function habitFor(identity: string): Habit {
     return "fern";
   if (/drosera|sundew/i.test(identity)) return "sundew";
   if (/salicornia|glasswort|samphire/i.test(identity)) return "salicornia";
-  if (
-    /echeveria|sempervivum|succulent|crassulaceae|haworthia|\brosette\b/i.test(
-      identity,
-    )
-  )
-    return "rosette";
   if (/typha|cattail|sedge|carex|cyperaceae|reed\b|phragmites/i.test(identity))
     return "reed";
   if (/moss|sphagnum|bryum|polytrichum|bryaceae/i.test(identity)) return "moss";
   return "flower";
 }
+
 export type Form =
+  | "rose"
+  | "tulip"
+  | "spathe"
+  | "lily"
+  | "hibiscus"
+  | "pompon"
+  | "fuchsia"
+  | "allium"
+  | "slipper"
+  | "banksia"
+  | "heliconia"
+  | "dandelion"
   | "corona"
   | "spur"
   | "foxglove"
@@ -133,6 +169,7 @@ export type Form =
   | "orchid"
   | "hood"
   | "fused";
+
 export function formFor(
   identity: string,
   family: unknown,
@@ -140,7 +177,33 @@ export function formFor(
   shape: PetalShape,
   count: number,
   fusion: string,
+  layerCount = 1,
 ): Form {
+  if (/dandelion|taraxacum|puff|goatsbeard|seedhead/i.test(identity))
+    return "dandelion";
+  if (/paphiopedilum|cypripedium|slipper/i.test(identity)) return "slipper";
+  if (/heliconia|lobster[ -]?claw/i.test(identity)) return "heliconia";
+  if (
+    /banksia|callistemon|bottlebrush|kniphofia|red[ -]?hot[ -]?poker/i.test(
+      identity,
+    )
+  )
+    return "banksia";
+  if (
+    /zantedeschia|calla|anthurium|spathiphyllum|peace[ -]?lily|arisaema|amorphophallus|tacca|bat[ -]?flower/i.test(
+      identity,
+    )
+  )
+    return "spathe";
+  if (/fuchsia|abutilon|fritillaria|fritillary/i.test(identity))
+    return "fuchsia";
+  if (
+    /allium|agapanthus|hydrangea|cirsium|thistle|scabiosa|echinops/i.test(
+      identity,
+    ) ||
+    family === "Hydrangeaceae"
+  )
+    return "allium";
   if (/narcissus|daffodil|jonquil/i.test(identity)) return "corona";
   if (/aquilegia|columbine/i.test(identity)) return "spur";
   if (/digitalis|foxglove/i.test(identity)) return "foxglove";
@@ -149,6 +212,37 @@ export function formFor(
   if (/lamprocapnos|dicentra|bleeding[ _-]?heart/i.test(identity))
     return "bleeding_heart";
   if (/strelitzia|bird[ -]of[ -]paradise/i.test(identity)) return "bird";
+  if (
+    /hibiscus|alcea|hollyhock|malva|mallow|datura|moonflower/i.test(identity) ||
+    family === "Malvaceae"
+  )
+    return "hibiscus";
+  if (
+    /\brosa\b|\brose\b|roses\b|paeonia|peony|ranunculus|camellia|gardenia|lisianthus|eustoma/i.test(
+      identity,
+    ) ||
+    family === "Paeoniaceae" ||
+    (family === "Rosaceae" && arrangement === "Spiral") ||
+    (arrangement === "Spiral" && layerCount >= 2 && shape !== "Ligulate")
+  )
+    return "rose";
+  if (
+    /tulipa|\btulip\b|magnolia|crocus/i.test(identity) ||
+    family === "Magnoliaceae"
+  )
+    return "tulip";
+  if (
+    /dahlia|chrysanthemum|carnation|dianthus|pom\b|zinnia|marigold|tagetes/i.test(
+      identity,
+    )
+  )
+    return "pompon";
+  if (
+    /lilium|hippeastrum|amaryllis|hemerocallis|daylily|alstroemeria|\blily\b/i.test(
+      identity,
+    )
+  )
+    return "lily";
   if (arrangement === "Papilionaceous") return "pea";
   if (family === "Iridaceae" || /\biris(es)?\b/i.test(identity)) return "iris";
   if (family === "Orchidaceae") return "orchid";
@@ -160,7 +254,7 @@ export function formFor(
     return "hood";
   if (fusion !== "Free" || shape === "Tubular") return "fused";
   if (arrangement === "Zygomorphic") return "orchid";
-  if (family === "Asteraceae" || shape === "Ligulate" || count >= 20)
-    return "ray";
+  if (family === "Asteraceae" || shape === "Ligulate") return "ray";
+  if (count >= 24 && arrangement !== "Spiral") return "pompon";
   return "whorl";
 }

@@ -13,11 +13,14 @@ import {
 const ART_DIR = join(import.meta.dir, "../../public/art/templates");
 
 describe("templates", () => {
-  test("the picker includes every template once, including Wild & Rare", () => {
+  test("the picker includes every template once across all categories", () => {
     const groups = templatesByCategory();
     const wild = groups.find(group => group.category === "wild");
     expect(wild?.label).toBe("Wild & Rare");
-    expect(wild?.templates).toHaveLength(15);
+    expect(wild?.templates).toHaveLength(25);
+    const exotic = groups.find(group => group.category === "exotic");
+    expect(exotic?.label).toBe("Exotic & Oddities");
+    expect(exotic?.templates).toHaveLength(14);
     expect(
       groups.flatMap(group => group.templates.map(templateSlug)).sort(),
     ).toEqual(TEMPLATES.map(templateSlug).sort());
@@ -48,7 +51,7 @@ describe("templates", () => {
       expect([width, height]).toEqual([384, 384]);
       const colors = new Set<number>();
       for (let i = 0; i < data.length; i += 4) colors.add(data.readUInt32BE(i));
-      expect(colors).toEqual(new Set([0x000000ff, 0xffffffff]));
+      expect(colors, template.name).toEqual(new Set([0x000000ff, 0xffffffff]));
     }
     expect(templateArtUrl(TEMPLATES[0]!)).toMatch(
       /^\/art\/templates\/[a-z0-9-]+\.dither\.png$/,

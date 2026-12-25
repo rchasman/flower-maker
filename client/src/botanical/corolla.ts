@@ -1,7 +1,7 @@
 import {
   Raster,
   dna01,
-  organJitter,
+  hash,
   angleByte,
   clamp,
   fract,
@@ -13,8 +13,11 @@ import {
 import type { Pose } from "./ontogeny.ts";
 import type { PlantTraits } from "./traits.ts";
 import { profiles } from "./traitTables.ts";
+import { exoticSampler } from "./corollaExotic.ts";
+import { inkRamp } from "./inks.ts";
 import { grainAt } from "./noise.ts";
 
+const silk = inkRamp({ r: 255, g: 252, b: 232 });
 const discX = Float32Array.from(
   { length: 52 },
   (_, n) => 0.048 * Math.sqrt(n) * Math.cos(n * 2.399963),
@@ -32,7 +35,7 @@ function center(
   rays: boolean,
 ) {
   const fx = t.ambience.nectary * 255;
-  if (rays || t.stage === "SeedHead") {
+  if (rays) {
     const index = Math.floor((r * r) / (0.048 * 0.048));
     for (let i = Math.max(0, index - 7); i <= Math.min(51, index + 7); i++) {
       const d = Math.sqrt((x - discX[i]!) ** 2 + (y - discY[i]!) ** 2);
@@ -59,6 +62,7 @@ function petal(
   grain: number,
   vein: number,
   tone: number,
+  rolled = false,
 ) {
   const { kind, density, scale } = t.pattern;
   let pattern = false;
@@ -82,8 +86,10 @@ function petal(
       if (pattern) tone += 106;
       break;
     case 6:
-      pattern = fract(seam * (2 + scale * 2)) < 0.12 + density * 0.24;
-      if (pattern) tone += 56;
+      pattern =
+        seam < 0.045 ||
+        fract(seam * (2 + scale * 2) + 0.16 * r * r) < 0.065 + density * 0.12;
+      if (pattern) tone += 94;
       break;
     case 7: {
       const freq = 3 + 4 * scale;
@@ -124,6 +130,22 @@ function petal(
   }
   const rays = t.head.form === "ray",
     rim = edge - r < 0.045 || seam > (rays ? 0.64 : 0.8);
+  if (rolled) {
+    const lip = edge - r < 0.04;
+    if (lip) tone = 26 + 13 * x;
+    else if (t.darkPetal) tone = Math.max(136, tone + 52);
+    else if (t.palePetal && tone < 205) tone *= 0.62;
+    let ramp = 2;
+    if (pattern || (lip && kind === 11)) ramp = 4;
+    else if (t.twoTonePetal && !lip && tone > 117 + grain * 49) ramp = 3;
+    return ink(
+      4,
+      ramp,
+      tone + t.wilt * 29,
+      vein,
+      t.ambience.glow * (lip ? 255 : 64),
+    );
+  }
   if (rim) tone = Math.max(229, tone + 84);
   if (rays && seam < 0.12) tone += 53;
   if (t.palePetal) {
@@ -142,6 +164,106 @@ function petal(
     255 * t.ambience.glow * (rim ? 1 : 0.24),
   );
 }
+// A pitched cup: the back wall rises above the scroll, while the front
+// petals wrap progressively lower and wider around it.
+function rose(
+  t: PlantTraits,
+  x: number,
+  y: number,
+  opening: number,
+  phase: number,
+  grain: number,
+) {
+  const u = Math.abs(x);
+  if (u > 0.94 || y < -1.13 || y > 1.04) return 0;
+  const spread = smooth(0.16, 1, opening),
+    flare = 0.38 + 0.62 * spread;
+  if (y > 0.48) {
+    const f = u / flare;
+    // Two pairs of recurved sepals and a foreshortened central point.
+    if (
+      (f < 0.77 &&
+        Math.abs(y - 0.68 + 0.34 * f - 0.66 * f * f) < 0.13 * (1 - f / 0.77)) ||
+      (f < 0.47 && Math.abs(y - 0.62 - 0.68 * f) < 0.14 * (1 - f / 0.47)) ||
+      Math.abs(x + 0.13 * (y - 0.6)) < 0.35 * (0.98 - y)
+    )
+      return ink(
+        3,
+        0,
+        83 + 99 * f + 54 * x,
+        angleByte(Math.atan2(y - 0.62, x)),
+      );
+    if (oval(x, y - 0.78, 0.185, 0.25))
+      return ink(3, 0, 138 + 320 * x + 72 * (y - 0.78));
+  }
+  const v = y + 0.22 + 0.04 * x,
+    wide = 0.47 + 0.53 * spread,
+    dx = x / (wide * (1 + (1 - spread) * 0.46 * v)),
+    dy = v / (v < 0 ? 0.83 : 1.04),
+    r = Math.sqrt(dx * dx + dy * dy);
+  if (r > 0.95) return 0;
+  const a = Math.atan2(dy, dx),
+    vein = angleByte(a),
+    edge = t.head.layers[t.head.layers.length - 1]!.edge,
+    ripple =
+      edge === "Ruffled" ||
+      edge === "Undulate" ||
+      edge === "Crisped" ||
+      edge === "Fringed";
+  // Near guard folds across the cup, higher on one flank than the other.
+  const fold =
+    y - 0.28 + 0.53 * dx * dx - 0.21 * dx + 0.045 * Math.sin(8 * dx + phase);
+  if (fold >= 0 && oval(dx, y - 0.04, 0.66, 0.63)) {
+    const shade = 71 + 322 * fold + 51 * dx + 42 * dx * dx;
+    return petal(t, x, y, r, Math.abs(dx), r + fold, grain, vein, shade, true);
+  }
+  if (r < 0.255 + 0.028 * Math.sin(3 * a + phase)) {
+    const scroll = fract(
+      1.38 * Math.log(r + 0.033) -
+        a / tau +
+        0.09 * Math.sin(3 * a + phase + 7 * r) +
+        phase,
+    );
+    const shade = scroll < 0.49 ? 242 : 208 - 254 * (scroll - 0.49);
+    return petal(
+      t,
+      x,
+      y,
+      r,
+      scroll,
+      r + 0.16 * scroll,
+      grain,
+      vein,
+      shade,
+      true,
+    );
+  }
+  // Each tier hides the roots of the next. Offset the seams and sweep
+  // them sideways so the exposed lobes read as overlapping crescents.
+  for (let i = 0; i < 3; i++) {
+    const size = 0.45 + 0.21 * i;
+    if (r > size + 0.1) continue;
+    const count = 4 + i,
+      sector = ((a + phase + i * 1.43 - 1.12 * r) * count) / tau,
+      k = Math.round(sector),
+      s = 2 * (sector - k),
+      jitter =
+        dna01(t.dna, 701 + 10 * i + (((k % count) + count) % count)) - 0.5;
+    let lip =
+      size -
+      (0.108 + 0.024 * i) * s * s +
+      0.045 * s +
+      0.078 * jitter -
+      0.026 * Math.cos(7 * s);
+    if (ripple) lip += 0.022 * Math.sin(15 * s + 11 * jitter);
+    if (r > lip) continue;
+    const depth = lip - r;
+    let shade = 76 + 37 * x + 44 * y + 480 * depth + 57 * s * s;
+    if (depth > 0.165 || Math.abs(s) > 0.92) shade = 226 + 18 * s;
+    return petal(t, x, y, r, Math.abs(s), lip, grain, vein, shade, true);
+  }
+  return 0;
+}
 function radial(
   t: PlantTraits,
   x: number,
@@ -153,9 +275,7 @@ function radial(
   if (r > 1.1) return 0;
   const rays = t.head.form === "ray",
     a = Math.atan2(x, -y + 0.00001);
-  if (r < (rays || t.stage === "SeedHead" ? 0.345 : 0.19))
-    return center(t, x, y, r, a, rays);
-  if (t.stage === "SeedHead") return 0;
+  if (r < (rays ? 0.345 : 0.19)) return center(t, x, y, r, a, rays);
   const layers = t.head.layers,
     longest = layers[layers.length - 1]!.length;
   for (let i = 0; i < layers.length; i++) {
@@ -178,10 +298,10 @@ function radial(
     for (let j = 0; j < 2; j++) {
       let k = nearest;
       if (j !== 0) k += sector < nearest ? -1 : 1;
-      const [jx, jy, jz] = organJitter(
-        t.dna,
-        128 + 128 * i + (((k % n) + n) % n),
-      );
+      const jitter = hash(t.dna ^ (128 + 128 * i + (((k % n) + n) % n))),
+        jx = (jitter & 255) / 255 - 0.5,
+        jy = ((jitter >>> 8) & 255) / 255 - 0.5,
+        jz = ((jitter >>> 16) & 255) / 255 - 0.5;
       const s = 2 * Math.abs(sector - k + 0.105 * jy + 0.12 * jz * f * f),
         variation = 2 * jx;
       let edge = 1 + 0.057 * variation - profile.notch * Math.cos(s * 8);
@@ -331,7 +451,9 @@ function tepalWhorl(t: PlantTraits, x: number, y: number, rotation: number) {
   } else n = 5;
   const sector = ((a - rotation) * n) / tau,
     k = Math.round(sector),
-    [jx, jy] = organJitter(t.dna, 64 + (((k % n) + n) % n)),
+    jitter = hash(t.dna ^ (64 + (((k % n) + n) % n))),
+    jx = (jitter & 255) / 255 - 0.5,
+    jy = ((jitter >>> 8) & 255) / 255 - 0.5,
     seam = 2 * Math.abs(sector - k + 0.083 * jy);
   if (form === "spur") {
     const v = clamp((r - 0.36) / 0.71),
@@ -439,18 +561,38 @@ export function flower(
   angle = 0,
 ) {
   const { form } = t.head,
-    pendulous = form === "foxglove" || form === "bleeding_heart",
+    pendulous =
+      form === "foxglove" || form === "bleeding_heart" || form === "fuchsia",
     crown = 0.9 + 0.2 * dna01(t.dna, 5),
     size = radius * crown,
     squash = Math.cos(t.head.tilt),
     rotation = angle + dna01(t.dna, 8) * 0.54;
   const rad = size * (0.51 + 0.49 * opening),
     width = rad * pose.cupScale;
-  const height = pendulous ? 2.05 : 1.22;
+  if (rad <= 0) return;
+  const height = pendulous ? 2.05 : 1.22,
+    exotic = exoticSampler(t, opening, rotation),
+    dew = t.ambience.nectary > 0.25 || t.ambience.glow > 0.2;
+  if (
+    (t.stage === "SeedHead" || form === "dandelion") &&
+    r.plate.ramps === t.ramps
+  ) {
+    r.plate.ramps = t.ramps.slice();
+    r.plate.ramps.set(silk, 16);
+  }
   r.box(x, y, rad * 1.4, rad * height, (dx, dy, qx, qy) => {
     const u = (dx * dir) / width,
       v = dy / (rad * squash),
       grain = grainAt(qx, qy, t.dna);
+    if (form === "rose" && !exotic && opening > 0) {
+      if (
+        opening < 0.62 &&
+        oval(u, v, 0.46, 0.89) &&
+        v > opening * 1.73 - 0.74 + 0.42 * Math.cos(u * 12)
+      )
+        return ink(3, 0, 131 + 98 * u + 38 * v);
+      return finish(rose(t, u, v, opening, rotation, grain), grain, dew);
+    }
     // Sepals separate from the tip down, exposing a progressively wider petal face.
     if (opening < 1) {
       const b = dx / (size * 0.51),
@@ -463,25 +605,39 @@ export function flower(
         return ink(3, 0, 112 + 71 * b + 47 * z + (seam < 0.07 ? 73 : 0));
       if (opening === 0 || v < -1.13 || Math.abs(u) > opening * 3.5) return 0;
     }
-    if (t.stage === "SeedHead")
-      return radial(t, u * 0.81, v * 0.81, grain, rotation);
-    switch (form) {
-      case "whorl":
-      case "ray":
-        return radial(t, u, v - t.head.droop * u * u * 0.18, grain, rotation);
-      case "corona":
-      case "spur":
-      case "passion":
-        return tepalWhorl(t, u, v, rotation);
-      case "protea":
-        return protea(u, v, grain);
-      case "bird":
-        return bird(u, v);
-      case "foxglove":
-      case "bleeding_heart":
-        return pendant(u, v, form === "foxglove", grain);
-      default:
-        return lateral(t, u, v, grain);
-    }
+    if (exotic) return finish(exotic(u, v, grain), grain, dew);
+    return finish(classic(t, u, v, grain, rotation), grain, dew);
   });
+}
+function finish(mark: number, grain: number, dew: boolean) {
+  if (dew && grain < 0.014 && ((mark >>> 12) & 15) === 4)
+    return ((mark & 0x00ffff00) | 0xff000008) >>> 0;
+  return mark;
+}
+function classic(
+  t: PlantTraits,
+  u: number,
+  v: number,
+  grain: number,
+  rotation: number,
+) {
+  const { form } = t.head;
+  switch (form) {
+    case "whorl":
+    case "ray":
+      return radial(t, u, v - t.head.droop * u * u * 0.18, grain, rotation);
+    case "corona":
+    case "spur":
+    case "passion":
+      return tepalWhorl(t, u, v, rotation);
+    case "protea":
+      return protea(u, v, grain);
+    case "bird":
+      return bird(u, v);
+    case "foxglove":
+    case "bleeding_heart":
+      return pendant(u, v, form === "foxglove", grain);
+    default:
+      return lateral(t, u, v, grain);
+  }
 }

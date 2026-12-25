@@ -40,8 +40,12 @@ import {
   type VariegationKind,
   type VeinPattern,
 } from "../../client/src/data/flower-enums.ts";
-import type { TemplateInfo } from "../../client/src/data/templates.ts";
 import {
+  TEMPLATES,
+  type TemplateInfo,
+} from "../../client/src/data/templates.ts";
+import {
+  defaultLayerCount,
   LEAF_COLORS,
   LEAF_COLOR_NAMES,
   PALETTE,
@@ -715,6 +719,7 @@ export type AssembleInput = {
   stageOne: StageOneAnswers;
   seed: number;
   template?: TemplateInfo;
+  prompt?: string;
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -758,6 +763,13 @@ type Jitter = {
   pollenCount: number;
   noun: number;
   epithet: number;
+  pigment: number;
+  rim: number;
+  heart: number;
+  mark: number;
+  dew: number;
+  bud: number;
+  variegation: number;
 };
 
 const drawMany = <T>(rng: Rng, length: number, draw: (next: Rng) => T) =>
@@ -794,6 +806,13 @@ function drawJitter(rng: Rng): Jitter {
     pollenCount: rng(),
     noun: rng(),
     epithet: rng(),
+    pigment: rng(),
+    rim: rng(),
+    heart: rng(),
+    mark: rng(),
+    dew: rng(),
+    bud: rng(),
+    variegation: rng(),
   };
 }
 
@@ -818,12 +837,38 @@ const nearest = <T extends string>(
 
 function defaultAnswers(
   profile: FamilyProfile,
-  nounDraw: number,
-  template: TemplateInfo | undefined,
+  strangeness: Strangeness,
+  answers: AnswerInput,
+  jitter: Jitter,
+  template: BotanicalIdentity | undefined,
 ): StageTwoAnswers {
   const head = <T>(list: readonly T[], name: string): T =>
     first(list, `${profile.key}.${name}`);
-  const baseColor = head(profile.colors, "colors");
+  const baseColor =
+    legalAnswer(
+      profile,
+      strangeness,
+      "outer_base_color",
+      answers.outer_base_color,
+    ) ?? pickUnit(profile.colors, jitter.pigment, "colors");
+  const pigment = palette(baseColor);
+  const distance = (name: PaletteName) => {
+    const { r, g, b } = palette(name);
+    return Math.hypot(pigment.r - r, pigment.g - g, pigment.b - b);
+  };
+  const shades = profile.colors
+    .filter(name => name !== baseColor)
+    .sort((a, b) => distance(a) - distance(b));
+  const nearby = shades.slice(0, strangeness === "faithful" ? 2 : 4);
+  const rim = nearby.length ? pickUnit(nearby, jitter.rim, "rim") : baseColor;
+  const heart = nearby.filter(name => name !== rim);
+  const markings = profile.patterns.filter(kind => kind !== "None");
+  const ornate = strangeness !== "faithful";
+  const markChance = ornate ? 0.68 : 0.28;
+  const pattern =
+    markings.length && jitter.mark < markChance
+      ? pickUnit(markings, jitter.mark / markChance, "patterns")
+      : head(profile.patterns, "patterns");
   const inflorescence =
     template?.inflorescence ?? head(profile.inflorescences, "inflorescences");
   const composite = profile.special === "Composite";
@@ -838,7 +883,7 @@ function defaultAnswers(
     layer_count: nearest(
       LAYER_COUNTS,
       LAYER_COUNT_VALUE,
-      profile.layerRange[0],
+      defaultLayerCount(profile, template?.name),
     ),
     pose: "open",
     width_class: "normal",
@@ -848,17 +893,19 @@ function defaultAnswers(
     vein_pattern: head(profile.veins, "veins"),
     opacity: "solid",
     outer_base_color: baseColor,
-    outer_tip_color: baseColor,
-    inner_base_color: baseColor,
+    outer_tip_color: rim,
+    inner_base_color: heart.length
+      ? pickUnit(heart, jitter.heart, "heart")
+      : rim,
     inner_tip_color: baseColor,
     gradient_direction: "base_to_tip",
-    pattern_kind: head(profile.patterns, "patterns"),
-    pattern_color: profile.colors[1] ?? baseColor,
+    pattern_kind: pattern,
+    pattern_color: shades.at(-1) ?? baseColor,
     fusion_kind: head(profile.fusions, "fusions"),
     inflorescence_kind: inflorescence,
     head_count_class: inflorescence === "Solitary" ? "single" : "several",
     life_stage: "Bloom",
-    bud_count_class: "none",
+    bud_count_class: jitter.bud < 0.35 ? "one" : "none",
     stamen_prominence: head(profile.stamenProminence, "stamenProminence"),
     filament_color: "cream",
     anther_color: "gold",
@@ -881,20 +928,27 @@ function defaultAnswers(
     leaf_shape: head(profile.leafShapes, "leafShapes"),
     serration: head(profile.serrations, "serrations"),
     leaf_color: profile.leafColor,
-    leaf_variegation: first(VARIEGATION_KINDS, "VARIEGATION_KINDS"),
+    leaf_variegation:
+      ornate && jitter.variegation < 0.3
+        ? pickUnit(
+            VARIEGATION_KINDS.slice(1),
+            jitter.variegation / 0.3,
+            "variegation",
+          )
+        : "None",
     variegation_color: "cream",
     leaf_count_class: "normal",
     leaf_droop: "relaxed",
     leaf_vein: profile.botanicalClass === "Monocot" ? "Parallel" : "Pinnate",
     leaf_translucency: false,
-    dewdrops: "none",
+    dewdrops: jitter.dew < 0.25 ? "few" : "none",
     aura_kind: NONE,
     aura_color: baseColor,
     particle_kind: NONE,
     particle_color: baseColor,
     iridescence: false,
     bioluminescence: false,
-    name_noun: pickUnit(NAME_NOUNS, nounDraw, "NAME_NOUNS"),
+    name_noun: pickUnit(NAME_NOUNS, jitter.noun, "NAME_NOUNS"),
   };
 }
 
@@ -951,10 +1005,16 @@ function resolveAnswers(
   profile: FamilyProfile,
   strangeness: Strangeness,
   answers: AnswerInput,
-  nounDraw: number,
-  template: TemplateInfo | undefined,
+  jitter: Jitter,
+  template: BotanicalIdentity | undefined,
 ): StageTwoAnswers {
-  const defaults = defaultAnswers(profile, nounDraw, template);
+  const defaults = defaultAnswers(
+    profile,
+    strangeness,
+    answers,
+    jitter,
+    template,
+  );
   const keep = <K extends StageTwoId>(id: K): StageTwoAnswers[K] =>
     legalAnswer(profile, strangeness, id, answers[id]) ?? defaults[id];
   const resolved = STAGE_TWO_IDS.reduce<StageTwoAnswers>(
@@ -1618,10 +1678,62 @@ function reproductive(ctx: Context): Reproductive {
 
 const EPITHET_SUFFIXES = ["a", "um", "is", "ensis", "iflora", "oides"] as const;
 
+type BotanicalIdentity = Pick<
+  TemplateInfo,
+  "name" | "genus" | "epithet" | "inflorescence"
+>;
+
+// Common names not covered by the catalog's full names or genera.
+const extraGenera: Record<string, string> = {
+  "Pitcher Plant": "Nepenthes",
+  Sakura: "Prunus",
+  "Cherry Blossom": "Prunus",
+  "Apple Blossom": "Malus",
+  Cactus: "Opuntia",
+  Bamboo: "Phyllostachys",
+  Dandelion: "Taraxacum",
+  Fern: "Adiantum",
+  Bonsai: "Prunus",
+  Horsetail: "Equisetum",
+  Reed: "Phragmites",
+  Cattail: "Typha",
+  Moss: "Bryum",
+  Glasswort: "Salicornia",
+};
+
+const normalizePlant = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[’']s\b/g, "")
+    .replace(/[^a-z]+/g, " ")
+    .trim();
+const plantNames = [
+  ...TEMPLATES.map(({ name, genus, epithet }) => ({ name, genus, epithet })),
+  ...Object.entries(extraGenera).map(([name, genus]) => ({
+    name,
+    genus,
+    epithet: "",
+  })),
+]
+  .flatMap(plant =>
+    [plant.name, plant.genus].map(label => ({
+      plant,
+      key: normalizePlant(label),
+    })),
+  )
+  .sort((a, b) => b.key.length - a.key.length);
+
+function promptIdentity(prompt: string): BotanicalIdentity | undefined {
+  const words = ` ${normalizePlant(prompt).replace(/fly trap/g, "flytrap")} `;
+  return plantNames.find(
+    ({ key }) => words.includes(` ${key} `) || words.includes(` ${key}s `),
+  )?.plant;
+}
+
 function taxonomy(
   profile: FamilyProfile,
   noun: NameNoun,
-  template: TemplateInfo | undefined,
+  template: BotanicalIdentity | undefined,
   epithetDraw: number,
   commonName: string,
 ): FlowerSpecJson["taxonomy"] {
@@ -1644,13 +1756,15 @@ const speciesOf = (tax: FlowerSpecJson["taxonomy"]): string =>
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function assembleSpec(input: AssembleInput): FlowerSpecJson {
-  const { profile, strangeness, stageOne, template } = input;
+  const { profile, strangeness, stageOne } = input;
+  const template =
+    input.template ?? (input.prompt ? promptIdentity(input.prompt) : undefined);
   const jitter = drawJitter(createRng(input.seed));
   const answers = resolveAnswers(
     profile,
     strangeness,
     input.answers,
-    jitter.noun,
+    jitter,
     template,
   );
   const amp = JITTER_AMPLITUDE[strangeness];

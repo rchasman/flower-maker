@@ -48,6 +48,7 @@ import {
   type Strangeness,
 } from "./families.ts";
 import { first } from "./lists.ts";
+import { seedFromPrompt } from "./seed.ts";
 import { FlowerSpecSchema } from "./specSchema.ts";
 import {
   LIFE_STAGES,
@@ -471,6 +472,28 @@ describe("answers", () => {
     });
   };
 
+  test("rose templates open in three spiral rings with thorny stems and pinnate leaves", () => {
+    for (const name of ["Rose", "Spray Rose"]) {
+      const spec = withTemplate(name);
+      expect(spec.petals.layers.map(layer => layer.count)).toEqual([5, 8, 13]);
+      expect(
+        spec.petals.layers.every(layer => layer.arrangement === "Spiral"),
+      ).toBe(true);
+      expect(spec.structure.stem.thorns?.density).toBeGreaterThan(0);
+      expect(first(spec.foliage.leaves, name).shape).toBe("Pinnate");
+    }
+    for (const name of [
+      "Carnation",
+      "Dahlia",
+      "Camellia",
+      "Lisianthus",
+      "Fuji Mum",
+    ]) {
+      expect(withTemplate(name).petals.layers.length, name).toBe(3);
+    }
+    expect(withTemplate("Daisy").petals.layers.length).toBe(1);
+  });
+
   test("a hybrid genus keeps its name, not the hybrid marker", () => {
     const spec = withTemplate("Solidaster");
     expect(spec.taxonomy.genus).toBe("Solidaster");
@@ -495,6 +518,72 @@ describe("answers", () => {
     expect(spec.species).toBe(
       `${spec.taxonomy.genus} ${spec.taxonomy.species_name}`,
     );
+  });
+
+  test("freeform botanical names survive even without a template or stage two answers", () => {
+    const prompts: [string, string, string][] = [
+      ["bioluminescent crimson pitcher plant", "Nepenthes", "Pitcher Plant"],
+      ["frosty ghost pipe", "Monotropa", "Ghost Pipe"],
+      ["midnight velvet rose with golden thorns", "Rosa", "Rose"],
+      ["a lady's slipper orchid", "Paphiopedilum", "Lady's Slipper"],
+      ["crystal calla lily", "Zantedeschia", "Calla Lily"],
+    ];
+    for (const [prompt, genus, name] of prompts) {
+      const spec = assembleSpec({
+        profile: FAMILIES.Invented,
+        strangeness: "invented",
+        answers: {},
+        stageOne: stageOne("Invented", "invented"),
+        seed: 9,
+        prompt,
+      });
+      expect(spec.taxonomy.genus).toBe(genus);
+      expect(spec.species.split(" ")[0]).toBe(genus);
+      expect(spec.name).toBe(`Wild ${name}`);
+    }
+  });
+
+  test("partial roses vary tip, heart and accents by seed until those answers arrive", () => {
+    const roses = Array.from({ length: 32 }, (_, seed) =>
+      assemble(
+        rose,
+        "stylized",
+        { outer_base_color: "crimson" },
+        seedFromPrompt(`rose ${seed}`),
+      ),
+    );
+    const distinct = (get: (spec: (typeof roses)[number]) => unknown) =>
+      new Set(roses.map(spec => JSON.stringify(get(spec)))).size;
+    expect(
+      distinct(spec => spec.petals.layers[0]?.color.stops[1]?.color),
+    ).toBeGreaterThan(1);
+    expect(
+      distinct(spec => spec.petals.layers[1]?.color.stops[0]?.color),
+    ).toBeGreaterThan(1);
+    expect(
+      distinct(spec => spec.petals.layers[0]?.pattern.kind),
+    ).toBeGreaterThan(1);
+    expect(distinct(spec => spec.structure.buds.length)).toBeGreaterThan(1);
+    expect(
+      distinct(spec => spec.ornamentation.dewdrops.length),
+    ).toBeGreaterThan(1);
+    expect(
+      distinct(spec => spec.foliage.leaves[0]?.variegation?.kind),
+    ).toBeGreaterThan(1);
+    const plain = assemble(rose, "stylized", {
+      pattern_kind: "None",
+      bud_count_class: "none",
+      dewdrops: "none",
+      leaf_variegation: "None",
+      layer_count: "single",
+      has_thorns: false,
+    });
+    expect(plain.petals.layers.length).toBe(1);
+    expect(plain.petals.layers[0]?.pattern.kind).toBe("None");
+    expect(plain.structure.buds).toEqual([]);
+    expect(plain.structure.stem.thorns).toBeUndefined();
+    expect(plain.ornamentation.dewdrops).toEqual([]);
+    expect(plain.foliage.leaves[0]?.variegation?.kind).toBe("None");
   });
 
   test("one color named for base and tip shades the tip only slightly", () => {
