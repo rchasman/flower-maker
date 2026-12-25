@@ -22,7 +22,6 @@
   .designer-actions,
   .field-bar,
   .field-bar__wind,
-  .field-bar__light,
   .combine-banner,
   .stem-row__main,
   .constituents li {
@@ -289,16 +288,6 @@
     gap: var(--space-2) var(--space-4);
     color: var(--ink-2);
     font-size: 0.875rem;
-  }
-
-  .field-bar__light {
-    flex-wrap: nowrap;
-  }
-
-  .field-bar__light-select {
-    width: auto;
-    max-width: 8rem;
-    font-size: inherit;
   }
 
   .field-bar__hint {
