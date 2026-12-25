@@ -1,42 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import { startAssemblyLine } from "../gpu/startAssemblyLine.ts";
-import { FALLBACK_URL, PLATES } from "./plates.ts";
-import { timeline } from "./timeline.ts";
 
-type Mode = "gpu" | "fallback";
-
-/**
- * The animated, dithered assembly line behind the landing. Browsers without WebGPU get the
- * static composite that scripts/render-art-fallbacks.ts rendered from the same shader.
- */
 export function AssemblyLineCanvas() {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [mode, setMode] = useState<Mode>("gpu");
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [fallback, setFallback] = useState(false);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const line = startAssemblyLine(canvas, PLATES, timeline);
-    line.ready.catch((error: unknown) => {
-      console.warn("Assembly line fell back to the static plate", error);
-      setMode("fallback");
-    });
-    return () => line.stop();
-  }, []);
+    const host = hostRef.current;
+    if (!host) return;
+    let stopped = false;
+    let dispose: (() => void) | undefined;
+    function onFallback() {
+      if (!stopped) setFallback(true);
+    }
+    void import("./conveyor/conveyorScene.ts")
+      .then(({ mountConveyor }) => {
+        if (!stopped) dispose = mountConveyor(host, { onFallback });
+      })
+      .catch(onFallback);
+    return () => {
+      stopped = true;
+      dispose?.();
+    };
+  }, [fallback]);
 
-  const fill: React.CSSProperties = {
-    position: "absolute",
-    inset: 0,
-    width: "100%",
-    height: "100%",
-    display: "block",
-    pointerEvents: "none",
-  };
-
-  if (mode === "fallback") {
+  if (fallback) {
     return (
-      <img src={FALLBACK_URL} alt="" style={{ ...fill, objectFit: "cover" }} />
+      <img
+        className="conveyor__fallback"
+        src="/art/assembly-line.dither.png"
+        alt=""
+      />
     );
   }
-  return <canvas ref={canvasRef} aria-hidden="true" style={fill} />;
+  return <div ref={hostRef} className="conveyor" aria-hidden="true" />;
 }
