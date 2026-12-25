@@ -1,14 +1,20 @@
 import { BED_TOP, plantRadius, type Bed } from "../canvas/garden.ts";
-import { containerForCount, type ArrangementMeta } from "../flower/render.ts";
 import { readStream, parseSpec } from "../lib/utils.ts";
 import type { GardenSim } from "../wasm/loader.ts";
-import type { DbConnection, FlowerSession, FlowerSpec } from "./types.ts";
+import type {
+  DbConnection,
+  FlowerSession,
+  FlowerSpec,
+  FlowerPartOverride,
+} from "./types.ts";
 import { isVariant } from "./types.ts";
 import {
   arrangementFlowers,
+  containerForCount,
   inheritedMeta,
   overridesBySession,
   type ArrangementFlower,
+  type ArrangementMeta,
 } from "./arrangements.ts";
 import { getMyIdentity } from "./connection.ts";
 
@@ -17,9 +23,11 @@ function identityHex(id: unknown): string {
   if (!id) return "";
   // SpacetimeDB v2 Identity objects have toHexString or toString methods
   if (
-    typeof (id as { toHexString?: () => string }).toHexString === "function"
+    typeof id === "object" &&
+    "toHexString" in id &&
+    typeof id.toHexString === "function"
   ) {
-    return (id as { toHexString: () => string }).toHexString();
+    return id.toHexString();
   }
   const s = String(id);
   // If String() returned a hex-like value, use it; otherwise empty
@@ -35,7 +43,7 @@ export function isMySession(session: FlowerSession): boolean {
   return identityHex(session.owner) === myHex;
 }
 
-/** Canvas viewport dimensions — updated by FlowerCanvas on mount/resize. */
+/** Canvas viewport dimensions, updated by FlowerCanvas on mount/resize. */
 let viewportW = 800;
 let viewportH = 600;
 
@@ -145,53 +153,70 @@ export function wireToWasm(
 
   // Seed existing sessions owned by the current user
   const existing = [...conn.db.flowerSession.iter()].filter(isShown);
-  existing.map((session, i) => {
+  existing.forEach((session, i) => {
     pushArrangement(session.id);
     const spec = specOf(session.id);
-    if (!spec) return session.id;
+    if (!spec) return;
     const [x, y] = resolvePosition(session, i, existing.length);
     sim.upsert_flower(session.id, spec, x, y);
-    return session.id;
   });
 
-  conn.db.flowerSession.onInsert((_ctx, session: FlowerSession) => {
+  const { flowerSession, flowerSpec, partOverride } = conn.db;
+  const onInsert = (_ctx: unknown, session: FlowerSession) => {
     if (!isShown(session)) return;
     pushArrangement(session.id);
     const spec = specOf(session.id);
     if (spec) place(session, spec);
-  });
-
-  conn.db.flowerSession.onUpdate(
-    (_ctx, old: FlowerSession, next: FlowerSession) => {
-      if (isVariant(next.status, "Complete")) {
-        sim.wilt_flower(next.id);
-        return;
-      }
-      // Only a new server position moves a flower: physics owns it otherwise.
-      if (old.canvasX === next.canvasX && old.canvasY === next.canvasY) return;
-      const [x, y] = resolvePosition(next, 0, 1);
-      sim.set_body_position(next.id, x, y);
-    },
-  );
-
-  conn.db.flowerSession.onDelete((_ctx, session: FlowerSession) => {
+  };
+  const onUpdate = (_ctx: unknown, old: FlowerSession, next: FlowerSession) => {
+    if (isVariant(next.status, "Complete")) {
+      sim.wilt_flower(next.id);
+      return;
+    }
+    // Only a new server position moves a flower: physics owns it otherwise.
+    if (old.canvasX === next.canvasX && old.canvasY === next.canvasY) return;
+    const [x, y] = resolvePosition(next, 0, 1);
+    sim.set_body_position(next.id, x, y);
+  };
+  const onDelete = (_ctx: unknown, session: FlowerSession) => {
     sim.remove_flower(session.id);
-  });
+  };
 
-  const onSpec = (spec: FlowerSpec) => {
+  const onSpec = (_ctx: unknown, spec: FlowerSpec) => {
     const session = conn.db.flowerSession.id.find(spec.sessionId);
     if (!session || !isShown(session)) return;
     if (!sim.update_spec(session.id, spec.spec)) place(session, spec.spec);
   };
-  conn.db.flowerSpec.onInsert((_ctx, spec: FlowerSpec) => onSpec(spec));
-  conn.db.flowerSpec.onUpdate((_ctx, _old, next: FlowerSpec) => onSpec(next));
+  const onSpecUpdate = (ctx: unknown, _old: FlowerSpec, next: FlowerSpec) =>
+    onSpec(ctx, next);
+  const onOverride = (_ctx: unknown, row: FlowerPartOverride) =>
+    pushArrangement(row.sessionId);
+  const onOverrideUpdate = (
+    ctx: unknown,
+    _old: FlowerPartOverride,
+    next: FlowerPartOverride,
+  ) => onOverride(ctx, next);
 
-  const onOverride = (o: { sessionId: bigint }) => pushArrangement(o.sessionId);
-  conn.db.partOverride.onInsert((_ctx, o) => onOverride(o));
-  conn.db.partOverride.onUpdate((_ctx, _old, o) => onOverride(o));
-  conn.db.partOverride.onDelete((_ctx, o) => onOverride(o));
+  flowerSession.onInsert(onInsert);
+  flowerSession.onUpdate(onUpdate);
+  flowerSession.onDelete(onDelete);
+  flowerSpec.onInsert(onSpec);
+  flowerSpec.onUpdate(onSpecUpdate);
+  partOverride.onInsert(onOverride);
+  partOverride.onUpdate(onOverrideUpdate);
+  partOverride.onDelete(onOverride);
 
-  console.log("[bridge] SpacetimeDB → WASM wired");
+  return () => {
+    flowerSession.removeOnInsert(onInsert);
+    flowerSession.removeOnUpdate(onUpdate);
+    flowerSession.removeOnDelete(onDelete);
+    flowerSpec.removeOnInsert(onSpec);
+    flowerSpec.removeOnUpdate(onSpecUpdate);
+    partOverride.removeOnInsert(onOverride);
+    partOverride.removeOnUpdate(onOverrideUpdate);
+    partOverride.removeOnDelete(onOverride);
+    if (bedSim === sim) bedSim = null;
+  };
 }
 
 /// Merge flower A into flower B at `at`, a 0–100 server position, or where B

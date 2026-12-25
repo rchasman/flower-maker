@@ -1,7 +1,241 @@
-import {
-  parseArrangementMeta,
-  type ArrangementMeta,
-} from "../flower/render.ts";
+import { parse as parseYaml } from "yaml";
+import { isRecord } from "../lib/utils.ts";
+
+export type ContainerType = "tie" | "wrap" | "basket" | "vase" | "urn";
+export type ContainerMaterial =
+  | "kraft"
+  | "tissue"
+  | "silk"
+  | "ceramic"
+  | "glass"
+  | "wicker"
+  | "metal";
+export type AccentType = "ribbon" | "bow" | "twine" | "trim" | "band" | "none";
+export type BaseType = "none" | "saucer" | "pedestal" | "plinth";
+
+export type RgbColor = { r: number; g: number; b: number };
+
+/** Structured adornment spec: AI picks the visual vocabulary. */
+export type AdornmentSpec = {
+  container: {
+    type: ContainerType;
+    material: ContainerMaterial;
+    color: RgbColor;
+  };
+  accent: {
+    type: AccentType;
+    color: RgbColor;
+  };
+  base?: {
+    type: BaseType;
+    color: RgbColor;
+  };
+  mood: string;
+  evolved_from?: string;
+};
+
+/** Metadata returned by the AI combine endpoint, stored as arrangement override. */
+export type ArrangementMeta = {
+  name?: string;
+  adornments?: string[];
+  sprite_hints?: {
+    dominant_color?: string;
+    secondary_color?: string;
+    accent_style?: string;
+  };
+  harmony_note?: string;
+  adornment_spec?: AdornmentSpec;
+};
+
+const CONTAINER_TYPES = new Set<string>([
+  "tie",
+  "wrap",
+  "basket",
+  "vase",
+  "urn",
+]);
+const CONTAINER_MATERIALS = new Set<string>([
+  "kraft",
+  "tissue",
+  "silk",
+  "ceramic",
+  "glass",
+  "wicker",
+  "metal",
+]);
+const ACCENT_TYPES = new Set<string>([
+  "ribbon",
+  "bow",
+  "twine",
+  "trim",
+  "band",
+  "none",
+]);
+const BASE_TYPES = new Set<string>(["none", "saucer", "pedestal", "plinth"]);
+
+function parseRgb(v: unknown): RgbColor | null {
+  if (!isRecord(v)) return null;
+  if (
+    typeof v.r === "number" &&
+    typeof v.g === "number" &&
+    typeof v.b === "number"
+  ) {
+    return { r: v.r, g: v.g, b: v.b };
+  }
+  return null;
+}
+
+function parseContainerType(v: unknown): ContainerType | null {
+  if (typeof v !== "string" || !CONTAINER_TYPES.has(v)) return null;
+  if (
+    v === "tie" ||
+    v === "wrap" ||
+    v === "basket" ||
+    v === "vase" ||
+    v === "urn"
+  ) {
+    return v;
+  }
+  return null;
+}
+
+function parseContainerMaterial(v: unknown): ContainerMaterial | null {
+  if (typeof v !== "string" || !CONTAINER_MATERIALS.has(v)) return null;
+  if (
+    v === "kraft" ||
+    v === "tissue" ||
+    v === "silk" ||
+    v === "ceramic" ||
+    v === "glass" ||
+    v === "wicker" ||
+    v === "metal"
+  ) {
+    return v;
+  }
+  return null;
+}
+
+function parseAccentType(v: unknown): AccentType | null {
+  if (typeof v !== "string" || !ACCENT_TYPES.has(v)) return null;
+  if (
+    v === "ribbon" ||
+    v === "bow" ||
+    v === "twine" ||
+    v === "trim" ||
+    v === "band" ||
+    v === "none"
+  ) {
+    return v;
+  }
+  return null;
+}
+
+function parseBaseType(v: unknown): BaseType | null {
+  if (typeof v !== "string" || !BASE_TYPES.has(v)) return null;
+  if (v === "none" || v === "saucer" || v === "pedestal" || v === "plinth") {
+    return v;
+  }
+  return null;
+}
+
+function parseAdornmentSpec(v: unknown): AdornmentSpec | undefined {
+  if (!isRecord(v)) return undefined;
+  const c = isRecord(v.container) ? v.container : null;
+  const a = isRecord(v.accent) ? v.accent : null;
+  if (!c || !a || typeof v.mood !== "string" || !v.mood) return undefined;
+  const cType = parseContainerType(c.type);
+  const cMat = parseContainerMaterial(c.material);
+  const cColor = parseRgb(c.color);
+  const aType = parseAccentType(a.type);
+  const aColor = parseRgb(a.color);
+  if (!cType || !cMat || !cColor || !aType || !aColor) return undefined;
+
+  let base: AdornmentSpec["base"];
+  if (isRecord(v.base)) {
+    const bType = parseBaseType(v.base.type);
+    const bColor = parseRgb(v.base.color);
+    if (bType && bColor) {
+      base = { type: bType, color: bColor };
+    }
+  }
+
+  return {
+    container: { type: cType, material: cMat, color: cColor },
+    accent: { type: aType, color: aColor },
+    base,
+    mood: v.mood,
+    evolved_from:
+      typeof v.evolved_from === "string" ? v.evolved_from : undefined,
+  };
+}
+
+/**
+ * Parse raw JSON/YAML into ArrangementMeta, stripping adornment_spec if it
+ * fails structural validation (legacy records from before Output.object).
+ */
+export function parseArrangementMeta(
+  rawStr: string,
+): ArrangementMeta | undefined {
+  try {
+    const raw: unknown = parseYaml(rawStr);
+    if (!isRecord(raw)) return undefined;
+    const adornments = Array.isArray(raw.adornments)
+      ? raw.adornments.filter((x): x is string => typeof x === "string")
+      : undefined;
+    const hints = isRecord(raw.sprite_hints)
+      ? {
+          dominant_color:
+            typeof raw.sprite_hints.dominant_color === "string"
+              ? raw.sprite_hints.dominant_color
+              : undefined,
+          secondary_color:
+            typeof raw.sprite_hints.secondary_color === "string"
+              ? raw.sprite_hints.secondary_color
+              : undefined,
+          accent_style:
+            typeof raw.sprite_hints.accent_style === "string"
+              ? raw.sprite_hints.accent_style
+              : undefined,
+        }
+      : undefined;
+
+    return {
+      name: typeof raw.name === "string" ? raw.name : undefined,
+      adornments,
+      sprite_hints: hints,
+      harmony_note:
+        typeof raw.harmony_note === "string" ? raw.harmony_note : undefined,
+      adornment_spec: parseAdornmentSpec(raw.adornment_spec),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The rungs an arrangement climbs as merges grow it: the fewest flowers that stand in each container. */
+const CONTAINER_LADDER: ReadonlyArray<{
+  from: number;
+  container: ContainerType;
+  base: BaseType;
+}> = [
+  { from: 2, container: "tie", base: "none" },
+  { from: 4, container: "wrap", base: "none" },
+  { from: 7, container: "basket", base: "none" },
+  { from: 10, container: "vase", base: "none" },
+  { from: 20, container: "urn", base: "pedestal" },
+  { from: 50, container: "urn", base: "plinth" },
+];
+
+/**
+ * The container and base an arrangement of `count` flowers stands in. It
+ * only climbs: every merge adds flowers, so an arrangement never steps down.
+ * Null for a single flower, which stands on its own stem.
+ */
+export function containerForCount(
+  count: number,
+): { container: ContainerType; base: BaseType } | null {
+  return CONTAINER_LADDER.findLast(rung => count >= rung.from) ?? null;
+}
 
 type OverrideRow = {
   partPath: string;
