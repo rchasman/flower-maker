@@ -3,6 +3,8 @@ import {
   FLOWER_FAMILIES,
   INFLORESCENCE_KINDS,
   isVariant,
+  type AuraKind,
+  type ParticleKind,
   type InflorescenceKind,
 } from "../../client/src/data/flower-enums.ts";
 import { TEMPLATES } from "../../client/src/data/templates.ts";
@@ -700,6 +702,109 @@ describe("multi-head stems", () => {
     });
     expect(spec.inflorescence.kind).toBe("Corymb");
     expect(spec.inflorescence.head_count).toBeGreaterThanOrEqual(12);
+  });
+});
+
+describe("streamed flower effects", () => {
+  const snapshot = (
+    prompt: string,
+    answers: Partial<StageTwoAnswers> = {},
+    strangeness: Strangeness = "stylized",
+    seed = seedFromPrompt(prompt),
+  ) =>
+    assembleSpec({
+      prompt,
+      answers,
+      strangeness,
+      seed,
+      profile: FAMILIES.Rosaceae,
+      stageOne: stageOne("Rosaceae", strangeness),
+    });
+
+  test.each([
+    ["flaming ember rose", "Flame", "Embers"],
+    ["electric frost orchid", "Electric", "Snowflakes"],
+    ["glowing frost rose with fireflies", "Frost", "Firefly"],
+    ["electric storm orchid", "Electric", "Lightning"],
+    ["void shadow pitcher with floating spores", "Void", "Spores"],
+    ["misty rose", "Mist", "Motes"],
+  ] satisfies [string, AuraKind, ParticleKind][])(
+    "%s shows its aura and particles before stage two",
+    (prompt, aura, particles) => {
+      const spec = snapshot(prompt);
+      expect(spec.aura?.kind).toBe(aura);
+      expect(spec.ornamentation.particles[0]?.kind).toBe(particles);
+    },
+  );
+
+  test("explicit motifs outrank plant associations without hiding surface effects", () => {
+    const meadow = snapshot("butterfly meadow daisy with morning dew");
+    expect(meadow.ornamentation.particles[0]?.kind).toBe("Butterflies");
+    expect(meadow.ornamentation.dewdrops[0]?.count).toBeGreaterThan(0);
+    const cosmic = snapshot("bioluminescent nebula lotus");
+    expect(cosmic.aura?.kind).toBe("Nebula");
+    expect(cosmic.ornamentation.particles[0]?.kind).toBe("Stardust");
+    expect(cosmic.ornamentation.bioluminescence).toBeDefined();
+    expect(cosmic.reproductive.nectary?.glow).toBeDefined();
+    const opal = snapshot("rainbow prismatic lotus");
+    expect(opal.aura?.kind).toBe("Rainbow");
+    expect(opal.ornamentation.iridescence).toBeDefined();
+    expect(opal.ornamentation.particles[0]?.kind).toBe("Bubbles");
+  });
+
+  test("expressive specimens get natural accents while faithful ones keep their defaults", () => {
+    const prompt = "velvet ribbon rose";
+    for (const style of ["stylized", "invented"] satisfies Strangeness[]) {
+      expect(snapshot(prompt, {}, style, 2).reproductive.pollen).toBeDefined();
+      expect(
+        snapshot(prompt, { pollen_drift: false }, style, 2).reproductive.pollen,
+      ).toBeUndefined();
+      expect(
+        snapshot(prompt, {}, style, 3).ornamentation.dewdrops[0]?.count,
+      ).toBe(4);
+    }
+    const plain = snapshot("spice rose", {}, "faithful", 2);
+    expect(plain.reproductive.pollen).toBeUndefined();
+    expect(plain.aura).toBeUndefined();
+    expect(plain.ornamentation.particles).toEqual([]);
+  });
+
+  test("seeded bioluminescence cycles through eight distinct signatures", () => {
+    const pattern = (seed: number) =>
+      snapshot("rose", { bioluminescence: true }, "faithful", seed)
+        .ornamentation.bioluminescence?.pattern;
+    expect(Array.from({ length: 8 }, (_, seed) => pattern(seed))).toEqual([
+      "Veins",
+      "Edges",
+      "Rings",
+      "Constellation",
+      "Pulse",
+      "Spots",
+      "Stripes",
+      "Fractal",
+    ]);
+    expect(pattern(8)).toBe(pattern(0));
+  });
+
+  test("stage two replaces inferred effects individually, including false and none", () => {
+    const prompt = "glowing opal rose with fireflies and dew";
+    const partial = snapshot(prompt, { aura_kind: "Solar" });
+    expect(partial.aura?.kind).toBe("Solar");
+    expect(partial.ornamentation.particles[0]?.kind).toBe("Firefly");
+    expect(partial.ornamentation.iridescence).toBeDefined();
+    expect(partial.ornamentation.bioluminescence).toBeDefined();
+    expect(partial.reproductive.nectary?.glow).toBeDefined();
+    const off = snapshot(prompt, {
+      aura_kind: NONE,
+      particle_kind: NONE,
+      bioluminescence: false,
+      iridescence: false,
+      nectary_glow: false,
+      dewdrops: NONE,
+    });
+    expect(off.aura).toBeUndefined();
+    expect(off.ornamentation).toEqual({ particles: [], dewdrops: [] });
+    expect(off.reproductive.nectary).toBeUndefined();
   });
 });
 

@@ -33,6 +33,7 @@ import {
   foliageRamp,
   oklch,
   PALETTE,
+  packRgba,
   unpackRgb,
   type RGB,
 } from "./inks.ts";
@@ -101,7 +102,14 @@ export interface PlantTraits {
   windResponse: number;
   ambience: {
     aura: string;
+    auraColor: number;
+    auraRadius: number;
+    auraSpeed: number;
     particles: string[];
+    particleColors: number[];
+    bioPattern: string;
+    bioColor: number;
+    iridescence: number;
     glow: number;
     nectary: number;
   };
@@ -481,7 +489,23 @@ export function parsePlantTraits(
     windResponse: wind[text(spec.wind_response)] ?? defaultWind,
     ambience: {
       aura: text(obj(spec.aura).kind),
+      auraColor: (() => {
+        const c = color(obj(spec.aura).color);
+        return c ? packRgba(c.r, c.g, c.b) : ramps[8]!;
+      })(),
+      auraRadius: num(obj(spec.aura).radius, 0.7, 0.2, 2),
+      auraSpeed: num(obj(spec.aura).animation_speed, 0.6, 0.1, 3),
       particles: rows(orn.particles).map(p => text(p.kind)),
+      particleColors: rows(orn.particles).map(p => {
+        const c = color(p.color);
+        return c ? packRgba(c.r, c.g, c.b) : ramps[8]!;
+      }),
+      bioPattern: text(obj(orn.bioluminescence).pattern),
+      bioColor: (() => {
+        const c = color(obj(orn.bioluminescence).color);
+        return c ? packRgba(c.r, c.g, c.b) : PALETTE[13]!;
+      })(),
+      iridescence: num(obj(orn.iridescence).intensity, 0),
       glow: Math.min(
         1,
         Math.max(

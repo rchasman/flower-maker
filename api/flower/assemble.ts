@@ -22,6 +22,8 @@ import {
   VARIEGATION_KINDS,
   VEIN_PATTERNS,
   isVariant,
+  type AuraKind,
+  type BioPattern,
   type BranchPattern,
   type EdgeStyle,
   type FlowerFamily,
@@ -69,7 +71,7 @@ import {
   type StemColorName,
   type Strangeness,
 } from "./families.ts";
-import { at, first, pickUnit } from "./lists.ts";
+import { at, cycle, first, pickUnit } from "./lists.ts";
 import { createRng, type Rng } from "./seed.ts";
 import {
   FlowerSpecSchema,
@@ -835,10 +837,102 @@ const nearest = <T extends string>(
       : best,
   );
 
-function defaultAnswers(
-  profile: FamilyProfile,
+// First match wins in each list. A named visitor beats weather, which in
+// turn beats a plant association (for example, fireflies over a frosty rose).
+type EffectCue<T> = readonly [RegExp, T, PaletteName?];
+const AURA_CUES: readonly EffectCue<AuraKind>[] = [
+  [/\b(flaming|flames?|fire|embers?|inferno)\b/, "Flame", "orange"],
+  [/\b(electric|lightning|thunder|cyber|volts?)\b/, "Electric", "sky"],
+  [/\b(frosty?|ice|icy|frozen|winter|snowy?)\b/, "Frost", "sky"],
+  [/\b(stormy?|tempest)\b/, "Storm", "indigo"],
+  [/\b(aurora|northern)\b/, "Aurora", "teal"],
+  [/\brainbow\b/, "Rainbow"],
+  [
+    /\b(prismatic|prism|opal|opalescent|iridescent|iridescence)\b/,
+    "Prismatic",
+    "lilac",
+  ],
+  [/\b(solar|sun|radiant)\b/, "Solar", "gold"],
+  [
+    /\b(moon|moonlight|moonlit|lunar|nocturnal|midnight)\b/,
+    "Moonlight",
+    "silver",
+  ],
+  [/\b(void|abyss|cosmic|black hole)\b/, "Void", "indigo"],
+  [/\b(shadowy?|dark|gothic|haunted)\b/, "Shadow", "plum"],
+  [/\b(nebula|galaxy|stars?|celestial)\b/, "Nebula", "violet"],
+  [/\b(ethereal|spirit|ghostly|ghost|angel)\b/, "Ethereal", "ivory"],
+  [/\b(misty?|fog|foggy|clouds?)\b/, "Mist", "silver"],
+  [/\b(crystals?|crystalline|diamond|glass|gem)\b/, "Crystal", "sky"],
+  [/\b(sparkles?|sparkling|glitter|fairy|magic|magical)\b/, "Sparkle", "gold"],
+];
+const PARTICLE_CUES: readonly EffectCue<ParticleKind>[] = [
+  [/\bbutterfl(y|ies)\b/, "Butterflies"],
+  [/\bfirefl(y|ies)\b/, "Firefly", "yellow"],
+  [/\b(embers?|flames?|flaming|fire|ash|ashes)\b/, "Embers", "orange"],
+  [/\b(snowy?|snowflakes?|frosty?|ice|icy)\b/, "Snowflakes", "white"],
+  [/\b(falling petals?|sakura|cherry|blossoms?)\b/, "FallingPetals"],
+  [/\b(lightning|electric|stormy?)\b/, "Lightning", "sky"],
+  [/\b(stardust|cosmic|nebula|galaxy)\b/, "Stardust", "lavender"],
+  [/\b(sparkles?|sparkling|fairy|magic|magical)\b/, "Sparkle", "gold"],
+  [/\bspores?\b/, "Spores", "lime"],
+  [/\bpollen\b/, "Pollen", "gold"],
+  [/\b(misty?|fog|foggy)\b/, "Motes", "silver"],
+  [/\b(dew|dewy|dewdrops?|rain|rainy|morning)\b/, "Raindrops", "sky"],
+  [/\b(bubbles?|aquatic|water|lotus)\b/, "Bubbles", "sky"],
+  [/\b(ferns?|moss|pitcher)\b/, "Spores", "lime"],
+  [/\b(sunflowers?|daisy|daisies|golden)\b/, "Pollen", "gold"],
+];
+
+function promptEffectDefaults(
+  prompt: string,
+  seed: number,
   strangeness: Strangeness,
-  answers: AnswerInput,
+  baseColor: PaletteName,
+) {
+  const words = normalizePlant(prompt);
+  const aura = AURA_CUES.find(([cue]) => cue.test(words));
+  const particles = PARTICLE_CUES.find(([cue]) => cue.test(words));
+  const luminous =
+    /\b(glow|glows|glowing|bioluminescent|bioluminescence|luminous|neon|ghost|ghostly)\b/.test(
+      words,
+    );
+  const shimmer =
+    /\b(iridescent|iridescence|opal|opalescent|crystals?|crystalline|rainbow|prism|prismatic|holographic)\b/.test(
+      words,
+    );
+  const expressive =
+    words !== "" &&
+    strangeness !== "faithful" &&
+    !aura &&
+    !particles &&
+    !luminous &&
+    !shimmer;
+  const pollen = expressive && seed % 2 === 0;
+  let dew: DewdropClass | undefined;
+  if (/\b(rain|rainy|soaked|drenched)\b/.test(words)) dew = "many";
+  else if (
+    (expressive && !pollen) ||
+    /\b(dew|dewy|dewdrops?|morning|misty?|fog|frosty?)\b/.test(words)
+  )
+    dew = "few";
+  const aura_kind: AuraChoice = aura?.[1] ?? NONE;
+  const particle_kind: ParticleChoice = particles?.[1] ?? NONE;
+  return {
+    aura_kind,
+    aura_color: aura?.[2] ?? baseColor,
+    particle_kind,
+    particle_color: particles?.[2] ?? baseColor,
+    bioluminescence: luminous,
+    iridescence: shimmer,
+    nectary_glow: luminous || /\bnectar\b/.test(words),
+    pollen_drift: pollen,
+    dewdrops: dew,
+  };
+}
+
+function defaultAnswers(
+  { profile, strangeness, answers, prompt = "", seed }: AssembleInput,
   jitter: Jitter,
   template: BotanicalIdentity | undefined,
 ): StageTwoAnswers {
@@ -851,6 +945,7 @@ function defaultAnswers(
       "outer_base_color",
       answers.outer_base_color,
     ) ?? pickUnit(profile.colors, jitter.pigment, "colors");
+  const effects = promptEffectDefaults(prompt, seed, strangeness, baseColor);
   const pigment = palette(baseColor);
   const distance = (name: PaletteName) => {
     const { r, g, b } = palette(name);
@@ -912,8 +1007,6 @@ function defaultAnswers(
     stigma_shape: head(profile.stigmaShapes, "stigmaShapes"),
     pistil_color: "cream",
     receptacle_color: composite ? "gold" : "green",
-    pollen_drift: false,
-    nectary_glow: false,
     sepal_color: "green",
     sepal_reflex: "spread",
     bracts: profile.bracts,
@@ -941,13 +1034,8 @@ function defaultAnswers(
     leaf_droop: "relaxed",
     leaf_vein: profile.botanicalClass === "Monocot" ? "Parallel" : "Pinnate",
     leaf_translucency: false,
-    dewdrops: jitter.dew < 0.25 ? "few" : "none",
-    aura_kind: NONE,
-    aura_color: baseColor,
-    particle_kind: NONE,
-    particle_color: baseColor,
-    iridescence: false,
-    bioluminescence: false,
+    ...effects,
+    dewdrops: effects.dewdrops ?? (jitter.dew < 0.25 ? "few" : NONE),
     name_noun: pickUnit(NAME_NOUNS, jitter.noun, "NAME_NOUNS"),
   };
 }
@@ -1002,19 +1090,12 @@ function legalAnswer<K extends StageTwoId>(
 }
 
 function resolveAnswers(
-  profile: FamilyProfile,
-  strangeness: Strangeness,
-  answers: AnswerInput,
+  input: AssembleInput,
   jitter: Jitter,
   template: BotanicalIdentity | undefined,
 ): StageTwoAnswers {
-  const defaults = defaultAnswers(
-    profile,
-    strangeness,
-    answers,
-    jitter,
-    template,
-  );
+  const { profile, strangeness, answers } = input;
+  const defaults = defaultAnswers(input, jitter, template);
   const keep = <K extends StageTwoId>(id: K): StageTwoAnswers[K] =>
     legalAnswer(profile, strangeness, id, answers[id]) ?? defaults[id];
   const resolved = STAGE_TWO_IDS.reduce<StageTwoAnswers>(
@@ -1591,7 +1672,18 @@ function dewdrops(answers: StageTwoAnswers): Ornamentation["dewdrops"] {
   ];
 }
 
-function ornamentation(answers: StageTwoAnswers): Ornamentation {
+const LIGHT_PATTERNS: readonly BioPattern[] = [
+  "Veins",
+  "Edges",
+  "Rings",
+  "Constellation",
+  "Pulse",
+  "Spots",
+  "Stripes",
+  "Fractal",
+];
+
+function ornamentation(answers: StageTwoAnswers, seed: number): Ornamentation {
   const tip = tipColor(answers.outer_base_color, answers.outer_tip_color);
   const iridescence: Pick<Ornamentation, "iridescence"> = answers.iridescence
     ? {
@@ -1606,7 +1698,7 @@ function ornamentation(answers: StageTwoAnswers): Ornamentation {
     answers.bioluminescence
       ? {
           bioluminescence: {
-            pattern: "Veins",
+            pattern: cycle(LIGHT_PATTERNS, seed >>> 0, "LIGHT_PATTERNS"),
             color: tip,
             intensity: 0.7,
             trigger: "Night",
@@ -1760,13 +1852,7 @@ export function assembleSpec(input: AssembleInput): FlowerSpecJson {
   const template =
     input.template ?? (input.prompt ? promptIdentity(input.prompt) : undefined);
   const jitter = drawJitter(createRng(input.seed));
-  const answers = resolveAnswers(
-    profile,
-    strangeness,
-    input.answers,
-    jitter,
-    template,
-  );
+  const answers = resolveAnswers(input, jitter, template);
   const amp = JITTER_AMPLITUDE[strangeness];
   const ctx: Context = {
     profile,
@@ -1816,7 +1902,7 @@ export function assembleSpec(input: AssembleInput): FlowerSpecJson {
       bracts: bracts(ctx, outerCount),
       leaf_density: round3(foliageLeaves.length / MAX_LEAVES),
     },
-    ornamentation: ornamentation(answers),
+    ornamentation: ornamentation(answers, input.seed),
     ...(auraValue ? { aura: auraValue } : {}),
     inflorescence: heads,
   };

@@ -1,6 +1,7 @@
 struct Plant {
-    foot: vec2i, tile: u32, seed: u32,
-    origin: vec2i, size: vec2i, lookup: i32, alpha: i32, glow: i32,
+    foot: vec2i, tileCrown: u32, seed: u32,
+    origin: vec2i, size: vec2i, lookup: i32, thresholds: i32,
+    effects: u32, bioColor: u32,
 }
 struct Light {
     mode: i32, beamShift: i32, ptrX: i32, ptrY: i32,
@@ -18,10 +19,10 @@ struct Light {
 @group(0) @binding(9) var<uniform> light: Light;
 
 fn plantAt(index: u32) -> Plant {
-    let k = i32(index)*11;
+    let k = i32(index)*12;
     return Plant(vec2i(plants[k],plants[k+1]), u32(plants[k+2]), u32(plants[k+3]),
         vec2i(plants[k+4],plants[k+5]), vec2i(plants[k+6],plants[k+7]),
-        plants[k+8],plants[k+9],plants[k+10]);
+        plants[k+8],plants[k+9],u32(plants[k+10]),u32(plants[k+11]));
 }
 fn grainAt(q: vec2i, seed: u32) -> i32 {
     let p = vec2u(q) + vec2u(seed, seed >> 8u);
@@ -35,7 +36,7 @@ fn texelAt(p: Plant, offset: vec2i) -> vec2i {
 }
 fn materialAt(p: Plant, q: vec2i) -> u32 {
     if any(q < vec2i(0)) || any(q >= vec2i(160,192)) { return 0u; }
-    return plates[30720u*p.tile + u32(q.y)*160u + u32(q.x)];
+    return plates[30720u*(p.tileCrown & 255u) + u32(q.y)*160u + u32(q.x)];
 }
 @compute @workgroup_size(8,8)
 fn splat(@builtin(global_invocation_id) id: vec3u) {
@@ -45,7 +46,7 @@ fn splat(@builtin(global_invocation_id) id: vec3u) {
     let pixel = plant.foot + plant.origin + offset + vec2i(sway(plant,offset.y),0);
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
     let q = texelAt(plant,offset);
-    if materialAt(plant,q) == 0u || grainAt(q,plant.seed) >= plant.alpha { return; }
+    if materialAt(plant,q) == 0u || grainAt(q,plant.seed) >= (plant.thresholds & 65535) { return; }
     atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)], id.z+1u);
 }
 
@@ -125,23 +126,63 @@ fn groundLight(c: u32, x: i32, y: i32) -> u32 {
     }
     return c;
 }
+const PEARLS = array<u32,4>(0xffc4acffu,GOLD,0xff96e6c1u,MOON);
+fn hash(n: u32) -> u32 {
+    var x = (n ^ (n >> 16u))*0x7feb352du;
+    x = (x ^ (x >> 15u))*0x846ca68bu;
+    return x ^ (x >> 16u);
+}
+fn bioMask(plant: Plant, pattern: u32, pulse: i32, organ: u32, m: u32, rim: bool, q: vec2i) -> i32 {
+    let phase = light.beamShift;
+    switch pattern {
+        case 1u, 2u: { return select(pulse, pulse >> 1u, organ < 4u); }
+        case 3u: { return select(0,pulse,(m & 16u) != 0u); }
+        case 4u, 8u: {
+            let cell = ((u32(q.x) >> 1u)*73856093u) ^ ((u32(q.y) >> 1u)*19349663u) ^ plant.seed;
+            return select(0,pulse,(hash(cell) & 255u) < 28u);
+        }
+        case 5u: { return select(0,pulse,rim); }
+        case 6u: {
+            let dx = q.x-i32((plant.tileCrown >> 8u) & 255u);
+            let dy = q.y-i32((plant.tileCrown >> 16u) & 255u);
+            return select(0,pulse,((dx*dx+dy*dy-phase) & 63) < 16);
+        }
+        case 7u: { return select(0,pulse,((q.x+q.y+(phase >> 1u)) & 15) < 5); }
+        case 9u: { return select(0,pulse,(((q.x ^ q.y)+(phase >> 1u)) & 15) < 5); }
+        default: { return 0; }
+    }
+}
 fn plantInk(plant: Plant, pixel: vec2i) -> u32 {
     var offset = pixel - plant.foot - plant.origin;
     offset.x -= sway(plant,offset.y);
     let q = texelAt(plant,offset);
     let m = materialAt(plant,q);
     let grain = grainAt(q,plant.seed);
-    if grain < plant.glow { return GOLD; }
+    if grain < (plant.thresholds >> 16u) { return GOLD; }
     let organ = (m >> 12u) & 15u;
     let ramp = (m >> 8u) & 7u;
-    let rim = (light.mode == 1 || light.mode == 4 || light.mode == 5) &&
+    let pulse = i32(plant.effects & 255u);
+    let pattern = (plant.effects >> 8u) & 255u;
+    let phase = i32((plant.effects >> 16u) & 255u);
+    let strength = i32(plant.effects >> 24u);
+    let rim = (light.mode == 1 || light.mode == 4 || light.mode == 5 || pattern == 5u || (strength > 0 && organ == 4u)) &&
         (materialAt(plant,q-vec2i(1,0)) == 0u || materialAt(plant,q+vec2i(1,0)) == 0u ||
          materialAt(plant,q-vec2i(0,1)) == 0u || materialAt(plant,q+vec2i(0,1)) == 0u);
-    let delta = lightToneDelta(light.mode,pixel.x,pixel.y,organ,ramp,rim);
+    var mask = 0;
+    if pattern > 0u && pulse > 0 && organ >= 2u {
+        mask = bioMask(plant,pattern,pulse,organ,m,rim,q);
+    }
+    let delta = lightToneDelta(light.mode,pixel.x,pixel.y,organ,ramp,rim) - ((mask*320) >> 8u);
     var step = m & 3u;
     if delta != 0 { step = u32(clamp(((i32(m) >> 16u)+3*delta+1023) >> 10u,0,3)); }
-    let c = select(ramps[plant.tile*32u+ramp*4u+step],0xff040404u,(m & 4u) != 0u && delta >= 0);
-    return plantLight(c,pixel.x,pixel.y,organ,ramp,rim,grain);
+    let c = select(ramps[(plant.tileCrown & 255u)*32u+ramp*4u+step],0xff040404u,(m & 4u) != 0u && delta >= 0);
+    var ink = plantLight(c,pixel.x,pixel.y,organ,ramp,rim,grain);
+    if grain < ((mask*160) >> 8u) { ink = mixInk(ink,plant.bioColor,(mask*190) >> 8u); }
+    if strength > 0 && organ == 4u && (rim || grain < ((strength*96) >> 8u)) {
+        let pearl = PEARLS[((q.x+q.y*2+phase) >> 3u) & 3];
+        ink = mixInk(ink,pearl,(strength*140) >> 8u);
+    }
+    return ink;
 }
 @compute @workgroup_size(8,8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {

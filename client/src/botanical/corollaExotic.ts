@@ -1,18 +1,27 @@
 import { angleByte, dna01, ink, oval, tau } from "./raster.ts";
+import type { Anthesis } from "./ontogeny.ts";
 import type { PlantTraits } from "./traits.ts";
 
-function tulip(x: number, y: number, open: number) {
+function tulip(x: number, y: number, stage: Anthesis) {
   if (y < -1.06 || y > 0.88) return 0;
-  const f = (0.88 - y) / 1.94,
-    spread = 0.18 + open * 0.39;
+  const f = (0.88 - y) / 1.94;
   for (let i = 0; i < 6; i++) {
-    if (i === 3 && open > 0.56 && oval(x, y + 0.45, 0.24, 0.17)) {
-      if (Math.abs(x) < 0.045 || Math.abs(Math.abs(x) - 0.13) < 0.032)
+    if (
+      i === 3 &&
+      stage.pollen &&
+      oval(x, y + 0.45, 0.24 * stage.pollen, 0.17 * stage.pollen)
+    ) {
+      if (
+        Math.abs(x) < 0.045 * stage.pollen ||
+        Math.abs(Math.abs(x) - 0.13 * stage.pollen) < 0.032 * stage.pollen
+      )
         return ink(5, 5, 76 + 84 * x);
       return ink(6, 6, 228);
     }
     const side = ((i + 1) % 3) - 1,
       rear = i >= 3,
+      open = rear ? stage.layer(Math.abs(side), 2) : stage.outer,
+      spread = 0.18 + open * 0.39,
       length = rear
         ? 1 - 0.09 * Math.abs(side)
         : 0.94 - open * (0.27 - 0.16 * Math.abs(side)),
@@ -33,14 +42,18 @@ function tulip(x: number, y: number, open: number) {
   return 0;
 }
 
-function spathe(x: number, y: number, grain: number) {
+function spathe(x: number, y: number, grain: number, pollen: number) {
   const f = (0.97 - y) / 1.99;
   if (f < 0 || f > 1) return 0;
   const axis = 0.44 * f * f * f - 0.06,
     d = x - axis,
     w = 0.7 * Math.sin(Math.PI * f) * (0.52 + f),
     lip = y - 0.12 + 0.67 * x + 0.48 * x * x;
-  if (lip < 0 && oval(x + 0.09 - 0.12 * y, y + 0.36, 0.105, 0.51))
+  if (
+    pollen &&
+    lip < 0 &&
+    oval(x + 0.09 - 0.12 * y, y + 0.36 * pollen, 0.105 * pollen, 0.51 * pollen)
+  )
     return ink(5, 5, 98 + 450 * (x + 0.09 - 0.12 * y) + 106 * (grain - 0.5));
   if (Math.abs(d) > w) return 0;
   if (lip >= 0)
@@ -59,22 +72,31 @@ function spathe(x: number, y: number, grain: number) {
   );
 }
 
-function lily(x: number, y: number, rotation: number, grain: number) {
+function lily(
+  x: number,
+  y: number,
+  rotation: number,
+  grain: number,
+  stage: Anthesis,
+) {
   const r = Math.sqrt(x * x + y * y);
   if (r > 1.11) return 0;
   const axis = Math.atan2(x, -y) - rotation;
   // Bend the filaments independently of the tepals and finish each with a crossbar.
-  if (r < 0.69) {
-    const a = axis - 0.58 * r,
+  if (r < 0.69 * stage.pollen) {
+    const length = r / stage.pollen,
+      a = axis - 0.58 * length,
       k = Math.round((a * 6) / tau),
       tip = 0.49 + 0.08 * (k % 2 === 0 ? 1 : -1),
-      d = (a - (k * tau) / 6) * r;
-    if (oval(d, r - tip, 0.108, 0.045)) return ink(5, 5, 119 + 780 * d);
-    if (r < tip && Math.abs(d) < 0.019) return ink(5, 5, 34);
+      d = (a - (k * tau) / 6) * length;
+    if (oval(d, length - tip, 0.108, 0.045)) return ink(5, 5, 119 + 780 * d);
+    if (length < tip && Math.abs(d) < 0.019) return ink(5, 5, 34);
   }
   for (let i = 0; i < 2; i++) {
-    const h = r / (1.09 - 0.12 * i),
-      sector = ((axis - 0.32 * h * h) * 3) / tau + i * 0.5,
+    const relax = i ? stage.middle : stage.outer,
+      h = r / ((1.09 - 0.12 * i) * (0.69 + 0.31 * relax)),
+      sector =
+        ((axis - (0.32 + 0.53 * (1 - relax)) * h * h) * 3) / tau + i * 0.5,
       d = ((sector - Math.round(sector)) * r * tau) / 3,
       width = (0.26 + 0.04 * i) * (1 - h) * (0.56 + 2.45 * h);
     if (Math.abs(d) > width) continue;
@@ -88,9 +110,9 @@ function lily(x: number, y: number, rotation: number, grain: number) {
   return 0;
 }
 
-function hibiscus(x: number, y: number, rotation: number) {
-  const h = -y,
-    d = x - h * (0.29 + 0.29 * h);
+function hibiscus(x: number, y: number, rotation: number, stage: Anthesis) {
+  const h = stage.pollen ? -y / stage.pollen : -1,
+    d = x / (stage.pollen || 1) - h * (0.29 + 0.29 * h);
   if (h > 0.49 && h < 0.9 && Math.abs(d) < 0.2) {
     const row = Math.round((h - 0.57) * 13),
       u = d - 0.038 * Math.sin(row * 4);
@@ -102,11 +124,12 @@ function hibiscus(x: number, y: number, rotation: number) {
   const r = Math.sqrt(x * x + y * y);
   if (r > 1.1) return 0;
   const a = Math.atan2(y, x) - rotation,
-    sector = ((a - 0.62 * r) * 5) / tau,
+    sector = ((a - (0.62 + 0.4 * (1 - stage.outer)) * r) * 5) / tau,
     s = 2 * (sector - Math.round(sector)),
     margin = 1 - 0.21 * s * s + 0.051 * Math.sin(19 * s + 4 * a);
   if (r > margin) return 0;
-  if (r < 0.33 + 0.043 * Math.sin(5 * a)) return ink(4, 3, 244 - 166 * r);
+  if (r < 0.33 * stage.inner + 0.043 * Math.sin(5 * a))
+    return ink(4, 3, 244 - 166 * r);
   const pleat = Math.cos(21 * s + 1.7 * r);
   return ink(
     4,
@@ -144,7 +167,7 @@ function domeLayout(count: number, spacing: number) {
 }
 const umbel = domeLayout(34, 0.146),
   pom = domeLayout(44, 0.125);
-function dome(x: number, y: number, allium: boolean) {
+function dome(x: number, y: number, allium: boolean, stage: Anthesis) {
   const r2 = x * x + y * y;
   if (r2 > 1.14) return 0;
   const { centers, bins } = allium ? umbel : pom,
@@ -161,14 +184,17 @@ function dome(x: number, y: number, allium: boolean) {
     if (allium) {
       const d2 = dx * dx + dy * dy;
       if (d2 > 0.034) continue;
-      if (d2 < 0.0016) return ink(5, 5, 64 + 80 * y);
+      if (d2 < 0.0016 * stage.pollen * stage.pollen)
+        return ink(5, 5, 64 + 80 * y);
       const arm = (Math.atan2(across, along) * 5) / tau,
         span = 0.18 - 0.23 * Math.abs(arm - Math.round(arm));
       if (d2 < span * span)
         return ink(4, k % 12 === 0 ? 3 : 2, light + 49 - 2900 * d2);
     } else {
-      const v = along / 0.206,
-        u = across / 0.141,
+      const relax = stage.layer(Number(k >= 24) + Number(k >= 92), 2),
+        scale = 0.54 + 0.46 * relax,
+        v = along / (0.206 * scale),
+        u = across / (0.141 * scale),
         curl = v * v + u * u * (1 + 0.33 * v);
       if (curl > 1) continue;
       const rim = curl > 0.65 && v > -0.65;
@@ -188,7 +214,8 @@ function dome(x: number, y: number, allium: boolean) {
   return 0;
 }
 
-function fuchsia(x: number, y: number, checkered: boolean, open: number) {
+function fuchsia(x: number, y: number, checkered: boolean, stage: Anthesis) {
+  const { open, pollen } = stage;
   const u = Math.abs(x);
   if (y < 0 || y > 2) return 0;
   if (oval(x, y - 0.13, 0.115, 0.15)) return ink(3, 0, 104 + 352 * x);
@@ -212,13 +239,14 @@ function fuchsia(x: number, y: number, checkered: boolean, open: number) {
       127 + 67 * x + 46 * pleat + 58 * (1 - y),
     );
   }
-  if (y < 1 || u > 0.44) return 0;
+  if (!pollen || y < 1 || u > 0.44) return 0;
   const k = Math.round(x / (0.082 * y)),
     d = x - k * 0.082 * y,
-    tip = 1.92 - 0.093 * Math.abs(k) + 0.045 * k;
+    tip = 1.1 + pollen * (0.82 - 0.093 * Math.abs(k) + 0.045 * k);
   if (Math.abs(k) > 2) return 0;
-  if (oval(d, y - tip, 0.044, 0.071)) return ink(5, 5, 79 + 560 * d);
-  if (y < tip && Math.abs(d) < 0.02) return ink(5, 2, 66);
+  if (oval(d, y - tip, 0.044 * pollen, 0.071 * pollen))
+    return ink(5, 5, 79 + 560 * d);
+  if (y < tip && Math.abs(d) < 0.02 * pollen) return ink(5, 2, 66);
   return 0;
 }
 
@@ -312,28 +340,34 @@ function clock(x: number, y: number, rotation: number, grain: number) {
   return 0;
 }
 
-export function exoticSampler(t: PlantTraits, open: number, rotation: number) {
+export function exoticSampler(
+  t: PlantTraits,
+  stage: Anthesis,
+  rotation: number,
+) {
+  const { open } = stage;
   switch (t.stage === "SeedHead" ? "dandelion" : t.head.form) {
     case "tulip":
-      return (x: number, y: number) => tulip(x, y, open);
+      return (x: number, y: number) => tulip(x, y, stage);
     case "spathe":
-      return spathe;
+      return (x: number, y: number, g: number) => spathe(x, y, g, stage.pollen);
     case "lily":
-      return (x: number, y: number, g: number) => lily(x, y, rotation, g);
+      return (x: number, y: number, g: number) =>
+        lily(x, y, rotation, g, stage);
     case "hibiscus":
-      return (x: number, y: number) => hibiscus(x, y, rotation);
+      return (x: number, y: number) => hibiscus(x, y, rotation, stage);
     case "pompon":
     case "allium": {
       const allium = t.head.form === "allium",
         c = Math.cos(rotation),
         s = Math.sin(rotation);
       return (x: number, y: number) =>
-        dome(c * x + s * y, c * y - s * x, allium);
+        dome(c * x + s * y, c * y - s * x, allium, stage);
     }
     case "fuchsia": {
       const checked =
         t.pattern.kind === 8 || /fritillar|checkered/i.test(t.genus);
-      return (x: number, y: number) => fuchsia(x, y, checked, open);
+      return (x: number, y: number) => fuchsia(x, y, checked, stage);
     }
     case "slipper":
       return slipper;

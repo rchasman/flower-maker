@@ -5,9 +5,11 @@ import {
   useRef,
 } from "react";
 import { generateSoilBed } from "../botanical/bed.ts";
-import { createCanvasPress } from "../botanical/canvasPress.ts";
+import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
+import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
 import { unpackRgb } from "../botanical/inks.ts";
 import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
+import type { BloomBurst } from "../botanical/particles.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
@@ -25,7 +27,7 @@ import {
   type PlantTraits,
 } from "../botanical/traits.ts";
 import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
-import { WindState } from "../botanical/wind.ts";
+import { WindState, swayOffset } from "../botanical/wind.ts";
 import { BED_TOP, bouquet, plantRadius } from "../canvas/garden.ts";
 import {
   createMergeEffect,
@@ -70,6 +72,7 @@ const DRAG_THRESHOLD = 8;
 const HIT_PAD = 10;
 const MERGE_RANGE = 1.2;
 const MERGE_GLOW_DURATION = 2000;
+const BLOOM_DURATION = 900;
 const SHAKE_DURATION = 200;
 
 type Drag = {
@@ -92,6 +95,7 @@ type Plant = {
   placement: Placement;
   wind: WindState;
   glowUntil: number;
+  bloomStart: number;
   seen: number;
 };
 
@@ -184,6 +188,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           },
           wind: new WindState(f.x),
           glowUntil: 0,
+          bloomStart: -Infinity,
           seen: revision,
         });
         dirty = true;
@@ -261,11 +266,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     const ease = 1 - Math.exp(-dt * 2.5);
     for (const [sid, plant] of plants) {
       const goal = targets.get(sid) ?? (plant.resolved ? 1 : 0.04);
-      const gap = goal - plant.onto;
+      const previous = plant.onto;
+      const gap = goal - previous;
       if (reduced.matches || Math.abs(gap) < 0.0001) plant.onto = goal;
       else
         plant.onto +=
           Math.sign(gap) * Math.min(Math.abs(gap) * ease, dt * 0.28);
+      if (!reduced.matches && previous < 0.99 && plant.onto >= 0.99)
+        plant.bloomStart = now;
       if (Math.round(plant.onto * 128) !== plant.bucket) pending.add(plant);
     }
     // FIFO keeps later stems moving even when the first four stream continuously.
@@ -277,11 +285,26 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       dirty = true;
       if (--remaining === 0) break;
     }
+    function breathing(seed: number, ambience: Instance["ambience"]) {
+      if (
+        reduced.matches ||
+        !ambience ||
+        (!ambience.bioPattern && !ambience.glow)
+      )
+        return 0;
+      const intensity = ambience.bioPattern
+        ? ambience.glow || 1
+        : ambience.glow;
+      return (
+        intensity * (0.65 + 0.35 * Math.sin(time * 2.4 + (seed & 255) * 0.025))
+      );
+    }
     for (const {
       foot,
       placement: p,
       wind,
       glowUntil,
+      bloomStart,
       onto,
     } of plants.values()) {
       const x = roundFoot(foot.x * ratioX, p.x),
@@ -313,7 +336,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         reduced.matches,
       );
       p.bend *= 0.15 + 0.85 * onto;
-      p.glow = Math.max(0, (glowUntil - now) / MERGE_GLOW_DURATION);
+      p.pulse = breathing(lead.seed, lead.ambience);
+      const age = (now - bloomStart) / BLOOM_DURATION;
+      const burst =
+        !reduced.matches && age < 1 ? 0.45 * Math.sin(Math.PI * age) ** 2 : 0;
+      p.glow = Math.max(burst, (glowUntil - now) / MERGE_GLOW_DURATION);
     }
     if (dirty) {
       // Expand at unit bend once to retain the exact per-stem amplitudes and rigid vessels.
@@ -325,11 +352,37 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       cache.uploadDirty(press);
       dirty = false;
     }
+    const bloomBursts: BloomBurst[] = [];
     for (let i = 0; i < instances.length; i++) {
       const instance = instances[i]!;
-      const p = plants.get(Number(instance.id))!.placement;
+      const { placement: p, bloomStart } = plants.get(Number(instance.id))!;
+      instance.pulse = p.constituents?.length
+        ? breathing(instance.seed, instance.ambience)
+        : p.pulse;
       instance.glow = p.glow ?? 0;
       instance.bend = (p.bend ?? 0) * amplitudes[i]!;
+      const age = now - bloomStart;
+      if (
+        !reduced.matches &&
+        age < BLOOM_DURATION &&
+        instance.ambience &&
+        instance.alpha > 0 &&
+        instance.growth > 0
+      ) {
+        const { plate, seed, growth, bend, footX, footY } = instance;
+        const { crownX, crownY } = engravedPlate(plate, seed);
+        const up = (ROOT_Y - crownY) * growth;
+        bloomBursts.push({
+          x:
+            footX +
+            (crownX - ROOT_X) * growth +
+            swayOffset(bend, plate.reach * growth, up),
+          y: footY - up,
+          age: age / 1000,
+          color: plate.ramps[9]!,
+          seed,
+        });
+      }
     }
     for (let i = effects.length - 1; i >= 0; i--) {
       const effect = effects[i]!;
@@ -348,6 +401,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       shakeX,
       shakeY,
       effects,
+      bloomBursts,
       selectedId: props().selectedId?.toString(),
       targetId: target?.placement.id,
       tether:
