@@ -1,9 +1,11 @@
+import { getKernels } from "./bloodWasm.ts";
 import { TILE_W, TILE_H, type Plate } from "./bake.ts";
 import { clamp } from "./raster.ts";
 
 const PAD = 56,
   W = TILE_W + 2 * PAD,
   H = TILE_H + 2 * PAD;
+export const DIST_SIZE = W * H;
 const near: [number, number][] = [
   [-1, 5],
   [-W, 5],
@@ -19,6 +21,7 @@ interface Point {
   y: number;
 }
 export interface Silhouette {
+  readonly dist: Uint16Array;
   crown: Plate["bounds"] & {
     cx: number;
     cy: number;
@@ -33,6 +36,11 @@ const cache = new WeakMap<Plate, Silhouette>();
 export function getSilhouette(plate: Plate): Silhouette {
   const cached = cache.get(plate);
   if (cached) return cached;
+  const shape = (getKernels().silhouette ?? computeSilhouette)(plate);
+  cache.set(plate, shape);
+  return shape;
+}
+export function computeSilhouette(plate: Plate): Silhouette {
   const dist = new Uint16Array(W * H).fill(60000);
   const { texels, bounds } = plate;
   let minX = TILE_W,
@@ -68,16 +76,6 @@ export function getSilhouette(plate: Plate): Silhouette {
       }
     }
   if (maxX < 0) ({ minX, minY, maxX, maxY } = bounds);
-  const crown = {
-    minX,
-    minY,
-    maxX,
-    maxY,
-    cx: (minX + maxX) / 2,
-    cy: (minY + maxY) / 2,
-    halfW: (maxX - minX + 1) / 2,
-    height: maxY - minY + 1,
-  };
   const edge = petals.length ? petals : perimeter;
   const count = Math.min(32, edge.length);
   const crownEdge = Array.from(
@@ -109,6 +107,23 @@ export function getSilhouette(plate: Plate): Silhouette {
       dist[i] = best;
     }
   }
+  return makeSilhouette(dist, { minX, minY, maxX, maxY }, crownEdge);
+}
+export function makeSilhouette(
+  dist: Uint16Array,
+  { minX, minY, maxX, maxY }: Plate["bounds"],
+  crownEdge: Point[],
+): Silhouette {
+  const crown = {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    halfW: (maxX - minX + 1) / 2,
+    height: maxY - minY + 1,
+  };
   function at(x: number, y: number) {
     const a = Math.round(x) + PAD,
       b = Math.round(y) + PAD;
@@ -117,7 +132,8 @@ export function getSilhouette(plate: Plate): Silhouette {
       v = clamp(b, 0, H - 1);
     return dist[v * W + u]! / 5 + Math.hypot(x + PAD - u, y + PAD - v);
   }
-  const shape: Silhouette = {
+  return {
+    dist,
     crown,
     crownEdge,
     at,
@@ -130,6 +146,4 @@ export function getSilhouette(plate: Plate): Silhouette {
       return out;
     },
   };
-  cache.set(plate, shape);
-  return shape;
 }

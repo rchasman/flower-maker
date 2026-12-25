@@ -1,6 +1,6 @@
 import { ROOT_X, ROOT_Y, TILE_H, TILE_W, type Plate } from "./bake.ts";
 import { auraPlantLight, NO_AURA_LIGHT } from "./auraLight.ts";
-import { getKernels } from "./kernels.ts";
+import { getKernels } from "./bloodWasm.ts";
 import { inkRamp, unpackRgb, PALETTE } from "./inks.ts";
 import {
   ARCHIVAL_LIGHT,
@@ -15,16 +15,16 @@ import { instanceBounds, materialAt, type Instance } from "./placement.ts";
 import { clamp, smooth, tau } from "./raster.ts";
 import { swayOffset } from "./wind.ts";
 import type { Press, PressView, PressFrame } from "./press.ts";
-const PERP_X = Float32Array.from(
+export const PERP_X = Float32Array.from(
   { length: 256 },
   (_, i) => -Math.sin((i * 6.2831853) / 255),
 );
-const PERP_Y = Float32Array.from({ length: 256 }, (_, i) =>
+export const PERP_Y = Float32Array.from({ length: 256 }, (_, i) =>
   Math.cos((i * 6.2831853) / 255),
 );
 // round(atan2(ny, nx) * 8 / pi) mod 16 for normals in [-3, 3].
 // prettier-ignore
-const FACE_TABLE = Uint8Array.of(
+export const FACE_TABLE = Uint8Array.of(
   10, 11, 11, 12, 13, 13, 14,
   9, 10, 11, 12, 13, 14, 15,
   9, 9, 10, 12, 14, 15, 15,
@@ -265,11 +265,15 @@ export function engravedPlate(
   const hit = engravings.get(plate);
   if (hit?.seed === seed && hit.bioPattern === bioPattern) return hit;
   const accelerated = getKernels().engrave;
-  if (accelerated) {
-    const engraving = accelerated(plate, seed, bioPattern);
-    engravings.set(plate, engraving);
-    return engraving;
-  }
+  const engraving = (accelerated ?? engraveReference)(plate, seed, bioPattern);
+  engravings.set(plate, engraving);
+  return engraving;
+}
+export function engraveReference(
+  plate: Plate,
+  seed: number,
+  bioPattern = "",
+): EngravedPlate {
   const words = new Uint32Array(TILE_W * TILE_H),
     fields = new Uint32Array(words.length);
   const { bounds: b, texels } = plate;
@@ -352,11 +356,9 @@ export function engravedPlate(
   if (bioPattern === "Edges") halo(plate, pixels, fields, 110, 40);
   if (points.length)
     photophores(plate, fields, points, bioPattern === "Constellation");
-  const engraving = { seed, bioPattern, words, fields, crownX, crownY };
-  engravings.set(plate, engraving);
-  return engraving;
+  return { seed, bioPattern, words, fields, crownX, crownY };
 }
-const patterns = [
+export const patterns = [
   "",
   "Whole",
   "Pulse",
@@ -533,6 +535,16 @@ export function composeFrame(
   const compose = getKernels().compose;
   if (compose)
     return compose(outPixels, visibility, view, ground, plates, frame);
+  composeReference(outPixels, visibility, view, ground, plates, frame);
+}
+export function composeReference(
+  outPixels: Uint32Array,
+  visibility: Uint32Array,
+  view: PressView,
+  ground: Uint32Array,
+  plates: readonly Plate[],
+  frame: PressFrame,
+) {
   outPixels.set(ground);
   visibility.fill(0);
   const light = frame.light ?? ARCHIVAL_LIGHT;

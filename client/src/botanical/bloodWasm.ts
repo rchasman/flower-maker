@@ -1,3 +1,12 @@
+import type { BotanicalKernels } from "./kernels.ts";
+let active: BotanicalKernels = {};
+export function getKernels() {
+  return active;
+}
+export function setKernels(kernels: BotanicalKernels) {
+  active = kernels;
+}
+const ABI = 2;
 type NumericExport = (...args: number[]) => number;
 
 function isFunction(value: unknown): value is NumericExport {
@@ -18,6 +27,39 @@ export class BloodMemory {
     private readonly release: NumericExport,
   ) {}
 
+  // A reusable high-water allocation. Only offsets survive a memory growth.
+  buffer() {
+    let ptr = 0,
+      capacity = 0;
+    return (bytes: number) => {
+      if (bytes > capacity) {
+        const next = this.alloc(bytes);
+        if (ptr) this.free(ptr, capacity);
+        ptr = next;
+        capacity = bytes;
+      }
+      return ptr;
+    };
+  }
+  // Fixed-size slots keep eviction independent of the WASM allocator.
+  resident<Key>(bytes: number, upload: (ptr: number, key: Key) => void) {
+    const base = this.alloc(32 * bytes);
+    const slots = new Map<Key, number>();
+    return (key: Key) => {
+      let ptr = slots.get(key);
+      if (ptr !== undefined) slots.delete(key);
+      else {
+        if (slots.size === 32) {
+          const oldest = slots.keys().next().value!;
+          ptr = slots.get(oldest)!;
+          slots.delete(oldest);
+        } else ptr = base + slots.size * bytes;
+        upload(ptr, key);
+      }
+      slots.set(key, ptr);
+      return ptr;
+    };
+  }
   alloc(bytes: number) {
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 0xffffffff)
       throw new RangeError("Invalid Blood allocation size");
@@ -64,9 +106,19 @@ function bindBlood({ exports }: WebAssembly.Instance) {
   const mix = required(exports, "bk_mix_ink", 3);
   if (exports.__wasm_call_ctors !== undefined)
     required(exports, "__wasm_call_ctors", 0)();
-  if (abi() !== 1) throw new Error("Unsupported botanical Blood ABI");
+  if (abi() !== ABI) throw new Error("Unsupported botanical Blood ABI");
   return {
     memory,
+    bk_silhouette: required(exports, "bk_silhouette", 12),
+    bk_engrave: required(exports, "bk_engrave", 20),
+    bk_aura_heat: required(exports, "bk_aura_heat", 8),
+    bk_aura_stipple: required(exports, "bk_aura_stipple", 17),
+    bk_marks_contact: required(exports, "bk_marks_contact", 11),
+    bk_marks_plot: required(exports, "bk_marks_plot", 9),
+    bk_marks_finish: required(exports, "bk_marks_finish", 10),
+    bk_shadow: required(exports, "bk_shadow", 13),
+    bk_splat: required(exports, "bk_splat", 21),
+    bk_ground_stamp: required(exports, "bk_ground_stamp", 17),
     bk_abi: () => abi(),
     bk_mix_ink: (c: number, ink: number, a: number) => mix(c, ink, a) >>> 0,
   };
@@ -85,4 +137,12 @@ export async function fetchBlood() {
     await response.arrayBuffer(),
   );
   return bindBlood(instance);
+}
+
+export interface BloodContext {
+  blood: ReturnType<typeof instantiateBloodSync>;
+  noise: number;
+  palette: number;
+  light: number;
+  marks: (bytes: number) => number;
 }
