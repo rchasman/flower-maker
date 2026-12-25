@@ -288,6 +288,42 @@ const opensUnder: Record<Strangeness, (listName: ListName) => boolean> = {
   invented: () => true,
 };
 
+const DOUBLE_BLOOMS = new Set([
+  "Rose",
+  "Spray Rose",
+  "Peony",
+  "Ranunculus",
+  "Camellia",
+  "Gardenia",
+  "Carnation",
+  "Mini Carnation",
+  "Dahlia",
+  "Chrysanthemum",
+  "Fuji Mum",
+  "Cushion Pom",
+  "Button Pom",
+  "Kermit Pom",
+  "Spray Mum",
+  "Zinnia",
+  "Marigold",
+  "Lotus",
+  "Water Lily",
+  "Lisianthus",
+]);
+
+// Keep the legal minimum available for single cultivars and explicit answers.
+export function defaultLayerCount(profile: FamilyProfile, name = ""): number {
+  const [min, max] = profile.layerRange;
+  if (/^(apple blossom|cherry blossom|sakura|sakura branch)$/i.test(name))
+    return min;
+  if (
+    DOUBLE_BLOOMS.has(name) ||
+    (profile.arrangements[0] === "Spiral" && max >= 3)
+  )
+    return Math.min(3, max);
+  return min;
+}
+
 export function legalList<K extends ListName>(
   profile: FamilyProfile,
   strangeness: Strangeness,

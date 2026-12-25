@@ -183,7 +183,15 @@ export async function* generateFlower(
     stage,
     answers: [...stageOneAnswers, ...toList(answers)],
     spec: toYaml(
-      assembleSpec({ profile, strangeness, answers, stageOne, seed, template }),
+      assembleSpec({
+        profile,
+        strangeness,
+        answers,
+        stageOne,
+        seed,
+        template,
+        prompt,
+      }),
     ),
     done,
   });

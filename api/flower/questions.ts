@@ -70,19 +70,31 @@ const criteriaFor = (
 // Stage one
 // ═══════════════════════════════════════════════════════════════════════════
 
-const FAMILY_CRITERIA: Criteria = Object.fromEntries(
-  FLOWER_FAMILIES.map(key => {
-    const profile = FAMILIES[key];
-    return [
-      key,
-      `${profile.description}. Examples: ${profile.examples.join(", ")}`,
-    ];
-  }),
-);
+const familyCriteria = (templates: readonly TemplateInfo[]): Criteria =>
+  Object.fromEntries(
+    FLOWER_FAMILIES.map(key => {
+      const profile = FAMILIES[key];
+      const examples = new Set([
+        ...profile.examples,
+        ...templates
+          .filter(t => t.family === key)
+          .map(t => t.name.toLowerCase()),
+      ]);
+      return [
+        key,
+        `${profile.description}. Examples: ${[...examples].join(", ")}`,
+      ];
+    }),
+  );
 
 const templateCriteria = (templates: readonly TemplateInfo[]): Criteria => ({
   [NONE]: "no real cut flower is close; build from the family alone",
-  ...Object.fromEntries(templates.map(t => [t.name, t.scientific])),
+  ...Object.fromEntries(
+    templates.map(t => [
+      t.name,
+      `${t.scientific} (${t.family}). ${t.description ?? ""}`.trim(),
+    ]),
+  ),
 });
 
 /**
@@ -97,11 +109,11 @@ export function stageOneQuestions(
     ? {}
     : {
         family: choice(
-          "Which botanical family does the flower described in `request` belong to? Pick Invented when no real family fits.",
-          FAMILY_CRITERIA,
+          "Which botanical family does the flower described in `request` belong to? Match the family listed for the named plant, including Invented for unlisted families.",
+          familyCriteria(templates),
         ),
         template: choice(
-          "Which real cut flower is the closest starting point for the flower described in `request`, or none?",
+          "Which named plant or genus matches `request`, even with magical modifiers? Match pitcher plant to Tropical Pitcher, cherry blossom to Sakura Branch and cactus to Prickly Pear. Otherwise choose the closest plant or none.",
           templateCriteria(templates),
         ),
       };
@@ -148,12 +160,12 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   layer_count: {
     instructions:
-      "How many rings of petals does the flower described in `request` have?",
+      "How many rings of petals does `request` suggest? Favor triple for roses and lush double cultivars, single for simple wild blossoms.",
     descriptions: LAYER_COUNT_DESCRIPTIONS,
   },
   pose: {
     instructions:
-      "How do the petals curve on the flower described in `request`?",
+      "How do the petals in `request` curve? Consider cupped for layered blooms and recurved for dramatic reflexed petals.",
     descriptions: POSE_DESCRIPTIONS,
   },
   width_class: {
@@ -163,7 +175,7 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   droop: {
     instructions:
-      "How are the petals held on the flower described in `request`?",
+      "How are the petals held in `request`? Use hanging for nodding bells and pendant blooms.",
     descriptions: DROOP_DESCRIPTIONS,
   },
   edge_style: {
@@ -206,7 +218,7 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   pattern_kind: {
     instructions:
-      "What markings do the petals carry on the flower described in `request`?",
+      "What markings suit `request`? For rare or dramatic flowers consider Picotee rims, Flame, Spots, Speckle, Veins, ThroatBlotch or Marbling among the available choices.",
   },
   pattern_color: {
     instructions:
@@ -311,7 +323,7 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   leaf_variegation: {
     instructions:
-      "Do the leaves of the flower described in `request` carry a second color, and where?",
+      "Where do the leaves in `request` carry a second color? Consider crisp margins, stripes or splashes for exotic foliage.",
   },
   variegation_color: {
     instructions:
@@ -333,12 +345,12 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   dewdrops: {
     instructions:
-      "Does `request` describe water droplets, dew, rain or wetness on the flower, and how much?",
+      "How much dew suits `request`? Consider beads for misty dawn, frost or fresh rain and many drops for soaked foliage.",
     descriptions: DEWDROP_CLASS_DESCRIPTIONS,
   },
   aura_kind: {
     instructions:
-      "Does `request` describe a glow, halo or magical atmosphere around the flower, and if so which kind? Pick none for an ordinary flower.",
+      "Which aura fits the glow, halo or magic implied by `request`? Pick none for an ordinary flower.",
   },
   aura_color: {
     instructions:
@@ -346,7 +358,7 @@ const CHOICE_TEXT: Record<ChoiceId, ChoiceText> = {
   },
   particle_kind: {
     instructions:
-      "Does `request` describe particles drifting around the flower, and if so which kind? Pick none for an ordinary flower.",
+      "What drifting particles suit `request`? Consider luminous motes or sparks for enchanted flowers. Pick none for an ordinary flower.",
   },
   particle_color: {
     instructions:
@@ -402,7 +414,7 @@ const BOOLEAN_TEXT: Record<
   bioluminescence: {
     instructions:
       "Does the flower described in `request` produce its own light from within its tissues?",
-    true: "bioluminescence, glowing veins or a flower lit from inside is mentioned",
+    true: "bioluminescence, glowing veins or magical light from within is described or implied",
     false: "the flower is lit only from outside",
   },
 };
