@@ -99,7 +99,7 @@ export async function tryCreateWebGpuPress(
   const buffer = (
     label: string,
     size: number,
-    usage = GPUBufferUsage.STORAGE,
+    usage: GPUBufferUsageFlags = GPUBufferUsage.STORAGE,
   ) =>
     device.createBuffer({
       label,

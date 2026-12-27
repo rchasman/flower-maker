@@ -1,6 +1,8 @@
 import { WIND_LABELS, WIND_PRESETS, type WindPreset } from "../data/wind.ts";
 
 interface FieldBarProps {
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
   windPreset: WindPreset;
   onWindChange: (p: WindPreset) => void;
   stemCount: number;
@@ -9,6 +11,8 @@ interface FieldBarProps {
 }
 
 export function FieldBar({
+  soundEnabled,
+  onToggleSound,
   windPreset,
   onWindChange,
   stemCount,
@@ -33,6 +37,15 @@ export function FieldBar({
           ))}
         </div>
       </div>
+      <button
+        type="button"
+        className="btn btn--sm field-bar__sound"
+        aria-pressed={Boolean(soundEnabled)}
+        aria-keyshortcuts="M"
+        onClick={onToggleSound}
+      >
+        Sound
+      </button>
       <span className="field-bar__count">
         {stemCount} {stemCount === 1 ? "stem" : "stems"}
       </span>

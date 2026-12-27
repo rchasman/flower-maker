@@ -3,7 +3,7 @@ import { mixInk } from "./lighting.ts";
 import { clamp } from "./raster.ts";
 import type { PlantTraits } from "./traits.ts";
 
-const DRIED_INK = packRgba(87, 55, 32);
+export const DRIED_INK = packRgba(87, 55, 32);
 
 export function wiltTraits(
   base: PlantTraits,

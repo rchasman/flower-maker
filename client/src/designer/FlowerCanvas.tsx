@@ -6,8 +6,15 @@ import {
 } from "react";
 import type { GrowthMeta } from "../ai/generateFlower.ts";
 import { generateSoilBed } from "../botanical/bed.ts";
-import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
-import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
+import { createCanvasPress } from "../botanical/canvasPress.ts";
+import { crownOf } from "../botanical/crown.ts";
+import {
+  SHED_STAGES,
+  spawnDebris,
+  stepDebris,
+  type Debris,
+} from "../botanical/dyingDebris.ts";
+import { GardenEcology } from "../botanical/ecology.ts";
 import { packEmitters } from "../botanical/emitters.ts";
 import { unpackRgb } from "../botanical/inks.ts";
 import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
@@ -36,11 +43,7 @@ import {
   wiltTraits,
 } from "../botanical/wilt.ts";
 import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
-import {
-  WindState,
-  segmentPointDistance,
-  swayOffset,
-} from "../botanical/wind.ts";
+import { WindState, segmentPointDistance } from "../botanical/wind.ts";
 import { BED_TOP, bouquet, plantRadius } from "../canvas/garden.ts";
 import {
   createMergeEffect,
@@ -52,6 +55,7 @@ import type {
   ArrangementMeta,
 } from "../spacetime/arrangements.ts";
 import { gardenBed, setCanvasViewport } from "../spacetime/bridge.ts";
+import type { GardenAmbience } from "../sound/ambienceTypes.ts";
 import type { FlowerRenderData } from "../wasm/loop.ts";
 import { createGrowthLabels } from "./growthLabels.ts";
 
@@ -72,6 +76,7 @@ export interface FlowerCanvasProps {
   selectedId: number | null;
   localGrowthSids?: ReadonlySet<number>;
   windSpeed?: number;
+  onAmbience?: (ambience: GardenAmbience) => void;
   lightMode?: LightMode;
   onBackgroundClick?: () => void;
   onFlowerClick?: (sid: number) => void;
@@ -127,7 +132,7 @@ type DyingPlant = Pick<Plant, "foot" | "base" | "placement" | "bucket"> & {
   baseBend: number;
   initialGrowth: number;
   startedAt: number;
-  shedStart: number;
+  shedCount: number;
 };
 
 function petalColor(traits: PlantTraits) {
@@ -137,6 +142,9 @@ function petalColor(traits: PlantTraits) {
 
 function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   const cache = new PlateCache();
+  const ecology = new GardenEcology();
+  const debris: Debris[] = [];
+  let lastAmbienceAt = -Infinity;
   const plants = new Map<number, Plant>();
   const dying = new Map<number, DyingPlant>();
   const arrangements = new Map<
@@ -216,7 +224,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         initialGrowth: placement.growth ?? foot.scale,
         startedAt,
         bucket: 0,
-        shedStart: startedAt + WILT_DURATION_MS * 0.08,
+        shedCount: 0,
       });
       plants.delete(sid);
       pending.delete(plant);
@@ -346,6 +354,13 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     if (sweep && !reduced.matches) {
       const { x0, y0, x1, y1 } = sweep;
       const vx = clamp((x1 - x0) / Math.max(0.008, dt), -1400, 1400);
+      ecology.scatter(
+        x0 * ratioX,
+        y0 * ratioY,
+        x1 * ratioX,
+        y1 * ratioY,
+        vx * ratioX,
+      );
       const radius = plantRadius(cssH);
       const influence = Math.max(52, radius * 1.15);
       for (const p of plants.values()) {
@@ -455,9 +470,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         !reduced.matches && age < 1 ? 0.45 * Math.sin(Math.PI * age) ** 2 : 0;
       p.glow = Math.max(burst, (glowUntil - now) / MERGE_GLOW_DURATION);
     }
+    if (reduced.matches && debris.length > 0) debris.length = 0;
+    stepDebris(debris, time);
     for (const [sid, d] of dying) {
       const progress = (now - d.startedAt) / WILT_DURATION_MS;
-      if (progress >= 1 || reduced.matches) {
+      if (
+        reduced.matches ||
+        (progress >= 1 && d.shedCount === SHED_STAGES.length)
+      ) {
         dying.delete(sid);
         dirty = true;
         continue;
@@ -497,6 +517,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       cache.uploadDirty(press);
       dirty = false;
     }
+    const liveInstances: Instance[] = [];
     const bloomBursts: BloomBurst[] = [],
       gustBursts: BloomBurst[] = [];
     for (let i = 0; i < instances.length; i++) {
@@ -527,13 +548,35 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         : p.pulse;
       instance.glow = p.glow ?? 0;
       instance.bend = (p.bend ?? 0) * amplitudes[i]!;
-      const age = now - (live?.bloomStart ?? -Infinity);
-      const gustAge = now - (live?.gustStart ?? fading?.shedStart ?? -Infinity);
-      // Only the lead bloom sheds pollen, even in a multi-stem arrangement.
-      const gust =
-        gustAge >= 0 &&
-        gustAge < GUST_DURATION &&
-        (instance.part === "single" || instances[i - 1]?.part === "back");
+      const lead =
+        instance.part === "single" || instances[i - 1]?.part === "back";
+      if (fading) {
+        if (!lead) continue;
+        const progress = (now - fading.startedAt) / WILT_DURATION_MS;
+        while (
+          fading.shedCount < SHED_STAGES.length &&
+          progress >= SHED_STAGES[fading.shedCount]!
+        ) {
+          const original = fading.constituentsBase?.[0] ?? fading.base;
+          spawnDebris(
+            debris,
+            { ...crownOf(instance), groundY: instance.groundY },
+            original.ramps,
+            fading.shedCount,
+            time,
+            windSpeed,
+            instance.seed,
+            instance.part !== "single",
+          );
+          fading.shedCount++;
+        }
+        continue;
+      }
+      if (!live) continue;
+      liveInstances.push(instance);
+      const age = now - live.bloomStart;
+      const gustAge = now - live.gustStart;
+      const gust = lead && gustAge >= 0 && gustAge < GUST_DURATION;
       if (
         !reduced.matches &&
         (age < BLOOM_DURATION || gust) &&
@@ -541,30 +584,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         instance.alpha > 0 &&
         instance.growth > 0
       ) {
-        const { plate, seed, growth, bend, footX, footY } = instance;
-        const { crownX, crownY } = engravedPlate(
-          plate,
-          seed,
-          instance.ambience.bioPattern,
-        );
-        const up = (ROOT_Y - crownY) * growth;
-        const crown = {
-          x:
-            footX +
-            (crownX - ROOT_X) * growth +
-            swayOffset(bend, plate.reach * growth, up),
-          y: footY - up,
-          color: plate.ramps[9]!,
-          seed,
-        };
+        const crown = crownOf(instance);
         if (age < BLOOM_DURATION)
           bloomBursts.push({ ...crown, age: age / 1000 });
         if (gust)
           gustBursts.push({
             ...crown,
-            y: crown.y + (fading ? up * (gustAge / GUST_DURATION) ** 2 : 0),
             age: gustAge / 1000,
-            seed: seed ^ 0x54ad,
+            seed: crown.seed ^ 0x54ad,
           });
       }
     }
@@ -591,7 +618,17 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       pointerX: Math.round(pointer ? pointer.x * ratioX : width / 2),
       pointerY: Math.round(pointer ? pointer.y * ratioY : height / 2),
     });
+    const critters = ecology.update(
+      liveInstances,
+      view.width,
+      view.height,
+      dt,
+      time,
+      reduced.matches,
+    );
     const marks = buildMarks(view, instances, {
+      critters,
+      debris,
       time,
       light,
       shakeX,
@@ -652,6 +689,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     ratioX = width / cssW;
     ratioY = height / cssH;
     view = { width, height, scale };
+    ecology.resize(view.width, view.height);
     ground = generateSoilBed(width, height, BED_TOP);
     press.resize(view, ground);
     dirty = true;
@@ -865,6 +903,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       dirty ||
       plants.size ||
       dying.size > 0 ||
+      ecology.active ||
+      debris.length > 0 ||
       labels.size > 0 ||
       effects.length ||
       lightMode !== (props().lightMode ?? "archival") ||
@@ -872,6 +912,10 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     )
       draw(now);
     else last = now;
+    if (now - lastAmbienceAt >= 250) {
+      lastAmbienceAt = now;
+      props().onAmbience?.(ecology.ambience(props().windSpeed ?? 0.6));
+    }
   }
   animation = requestAnimationFrame(tick);
   return {
@@ -888,6 +932,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       stage.removeEventListener("pointercancel", up);
       stage.removeEventListener("lostpointercapture", up);
       dying.clear();
+      debris.length = 0;
       labels.destroy();
       press.destroy();
     },

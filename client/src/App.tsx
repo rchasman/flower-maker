@@ -1,9 +1,13 @@
 import { lazy, Suspense, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import { SessionProvider } from "./session/SessionProvider.tsx";
 import { Landing } from "./landing/Landing.tsx";
-import { FlowerGrid } from "./homepage/FlowerGrid.tsx";
 import { ChatPanel } from "./social/ChatPanel.tsx";
+
+const FlowerGrid = lazy(() =>
+  import("./homepage/FlowerGrid.tsx").then(m => ({
+    default: m.FlowerGrid,
+  })),
+);
 
 const DesignerView = lazy(() =>
   import("./designer/DesignerView.tsx").then(m => ({
@@ -22,16 +26,9 @@ export function App() {
     <SessionProvider>
       <Landing>
         <div className="app-view">
-          <AnimatePresence mode="wait">
+          <Suspense fallback={<div className="app-view" />}>
             {view === "grid" ? (
-              <motion.div
-                key="grid"
-                className="app-view"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.16 }}
-              >
+              <div key="grid" className="app-view app-view--enter">
                 <FlowerGrid
                   onEnterDesigner={() => setView("designer")}
                   chatOpen={gridChatOpen}
@@ -46,26 +43,17 @@ export function App() {
                     ) : null
                   }
                 />
-              </motion.div>
+              </div>
             ) : (
-              <motion.div
-                key="designer"
-                className="app-view"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.16 }}
-              >
-                <Suspense fallback={<div className="app-view" />}>
-                  <DesignerView
-                    onBackToGrid={() => setView("grid")}
-                    chatDraft={chatDraft}
-                    onChatDraftChange={setChatDraft}
-                  />
-                </Suspense>
-              </motion.div>
+              <div key="designer" className="app-view app-view--enter">
+                <DesignerView
+                  onBackToGrid={() => setView("grid")}
+                  chatDraft={chatDraft}
+                  onChatDraftChange={setChatDraft}
+                />
+              </div>
             )}
-          </AnimatePresence>
+          </Suspense>
         </div>
       </Landing>
     </SessionProvider>
