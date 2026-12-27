@@ -112,23 +112,26 @@ export function expandInstances(
               : (i / (count - 1) - 0.5) * Math.min(74, 24 + count * 10);
         const size =
           scale * (row ? 0.93 : 1) * (1 - (0.04 * Math.abs(fan)) / 37);
+        const lead = i === 0;
         const ambience = {
           ...plant.ambience,
-          ...(edits.aura && {
-            aura: edits.aura,
-            auraColor: edits.auraColor,
-            auraRadius: edits.auraRadius,
-            auraSpeed: edits.auraSpeed,
-          }),
+          ...(lead &&
+            edits.aura && {
+              aura: edits.aura,
+              auraColor: edits.auraColor,
+              auraRadius: edits.auraRadius,
+              auraSpeed: edits.auraSpeed,
+            }),
           ...(edits.bioPattern && {
             bioPattern: edits.bioPattern,
             bioColor: edits.bioColor,
             bioIntensity: edits.bioIntensity,
           }),
-          ...(edits.particles.length && {
-            particles: edits.particles,
-            particleColors: edits.particleColors,
-          }),
+          ...(lead &&
+            edits.particles.length && {
+              particles: edits.particles,
+              particleColors: edits.particleColors,
+            }),
           iridescence: edits.iridescence || plant.ambience.iridescence,
         };
         output.push({
