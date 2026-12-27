@@ -105,21 +105,8 @@ export function buildMarksReference(
     words[slot + 1] = color;
   }
   for (const p of instances) {
-    const { footX: x, footY: y, id, seed } = p;
-    if (p.part === "back" || p.part === "single") {
-      const w = p.part === "back" ? 28 : 17;
-      let ring = 0;
-      if (id === options.targetId) ring = 13;
-      else if (id === options.selectedId) ring = 8;
-      for (let j = -6; j <= 6; j++)
-        for (let i = -w; i <= w; i++) {
-          const f = (i / w) ** 2 + (j / 5) ** 2;
-          if (ring && Math.abs(f - 0.86) < 0.17)
-            put(x + i, y + j, PALETTE[ring]!, true);
-          else if (grainAt(i, j, seed) < 0.85 - f)
-            put(x + i, y + j, PALETTE[6]!, true);
-        }
-    }
+    if (p.part === "single" || p.part === "vessel")
+      contact(p, ringColor(p, options), put);
   }
   const lit: Plot = !options.light?.[0]
     ? put
@@ -145,6 +132,33 @@ export function buildMarksReference(
   );
   return { count, words: words.subarray(0, count * 2) };
 }
+function ringColor(p: Instance, options: MarkOptions) {
+  if (p.id === options.targetId) return 13;
+  if (p.id === options.selectedId) return 8;
+  return 0;
+}
+
+function contact(p: Instance, ring: number, put: Plot) {
+  const base = p.part === "single" ? 17 : 28;
+  const radius = p.baseR ?? 0;
+  const shadowRx = Math.max(base, radius + 3),
+    shadowRy = Math.max(5, Math.min(10, shadowRx * 0.22));
+  const ringRx = Math.max(base, radius + 6),
+    ringRy = Math.max(5, Math.min(14, ringRx * 0.26));
+  const w = Math.floor(ringRx),
+    h = Math.ceil(ringRy);
+  for (let j = -h; j <= h; j++)
+    for (let i = -w; i <= w; i++) {
+      if (ring && Math.abs((i / ringRx) ** 2 + (j / ringRy) ** 2 - 0.86) < 0.17)
+        put(p.groundX + i, p.groundY + j, PALETTE[ring]!, true);
+      else if (
+        grainAt(i, j, p.seed) <
+        0.85 - ((i / shadowRx) ** 2 + (j / shadowRy) ** 2)
+      )
+        put(p.groundX + i, p.groundY + j, PALETTE[6]!, true);
+    }
+}
+
 function appendEffects(
   height: number,
   instances: readonly Instance[],
@@ -229,38 +243,6 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
       dy = Math.round(options.shakeY ?? 0);
     let count = 0,
       used = 0;
-    for (const p of instances) {
-      if (p.part !== "single" && p.part !== "back") continue;
-      let ring = 0;
-      if (p.id === options.targetId) ring = 13;
-      else if (p.id === options.selectedId) ring = 8;
-      mem
-        .i32(cfg, 9)
-        .set([
-          p.footX,
-          p.footY,
-          width,
-          height,
-          dx,
-          dy,
-          p.part === "back" ? 28 : 17,
-          ring,
-          p.seed,
-        ]);
-      count = blood.bk_marks_contact(
-        cfg,
-        9,
-        noise,
-        NOISE.length,
-        palette,
-        PALETTE.length,
-        slots,
-        n,
-        output,
-        n * 2,
-        count,
-      );
-    }
     function flush() {
       if (!used) return;
       count = blood.bk_marks_plot(
@@ -287,6 +269,42 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
         data[used++] = flags | Number(!!groundOnly);
       };
     }
+    const ground = plot(0);
+    for (const p of instances) {
+      // The fixed-size Blood contact kernel still handles single flowers.
+      if (p.part === "vessel") {
+        contact(p, ringColor(p, options), ground);
+        flush();
+        continue;
+      }
+      if (p.part !== "single") continue;
+      mem
+        .i32(cfg, 9)
+        .set([
+          p.groundX,
+          p.groundY,
+          width,
+          height,
+          dx,
+          dy,
+          17,
+          ringColor(p, options),
+          p.seed,
+        ]);
+      count = blood.bk_marks_contact(
+        cfg,
+        9,
+        noise,
+        NOISE.length,
+        palette,
+        PALETTE.length,
+        slots,
+        n,
+        output,
+        n * 2,
+        count,
+      );
+    }
     const lit = plot(2);
     lit.heat = (f, grid) => {
       heat(f, grid);
@@ -297,7 +315,7 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
       count = stipple(f, strength, width, height, dx, dy, slots, output, count);
       data = mem.i32(stage, stageSize);
     };
-    appendEffects(height, instances, options, plot(0), lit, (x, y) => {
+    appendEffects(height, instances, options, ground, lit, (x, y) => {
       flush();
       return !!mem.u32(slots, n)[x + dx + (y + dy) * width];
     });

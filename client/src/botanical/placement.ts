@@ -1,4 +1,9 @@
-import type { AdornmentSpec } from "../spacetime/arrangements.ts";
+import type {
+  AdornmentSpec,
+  CompositionPlan,
+  StemPlacement,
+  StemTier,
+} from "../spacetime/arrangements.ts";
 import type { PlantTraits } from "./traits.ts";
 import { ROOT_X, ROOT_Y, TILE_W, TILE_H, type Plate } from "./bake.ts";
 import { CAPACITY, PlateCache, type SlottedPlate } from "./plates.ts";
@@ -11,6 +16,8 @@ export interface Instance extends SlottedPlate {
   id: string;
   footX: number;
   footY: number; // Plate root, lifted to the vase mouth for bouquet stems.
+  groundX: number;
+  baseR?: number;
   groundY: number; // Ground contact shared by all parts of a placement.
   bend: number;
   growth: number;
@@ -35,6 +42,7 @@ export interface Placement {
   pulse?: number;
   constituents?: readonly PlantTraits[];
   adornment?: AdornmentSpec | null;
+  composition?: CompositionPlan | null;
 }
 export function roundFoot(n: number, previous?: number) {
   return previous !== undefined && Math.abs(n - previous) < 0.6
@@ -75,6 +83,7 @@ export function expandInstances(
       id,
       footX,
       footY,
+      groundX: footX,
       groundY: footY,
       growth,
       bend,
@@ -101,50 +110,58 @@ export function expandInstances(
       (vessel ??= bakeVesselPlates(adornment, count, seed, scale));
     const back = cache.get("back" + key, () => getVessel().back);
     const front = cache.get("front" + key, () => getVessel().front);
-    const { mouthY } = vesselLayout(adornment, count, scale);
-    output.push({ ...back, ...common, bend: 0, part: "back" });
-    for (let row = 0; row < 2; row++)
-      for (let i = row; i < count; i += 2) {
-        const plant = constituents[i]!,
-          fan =
-            count === 1
-              ? 0
-              : (i / (count - 1) - 0.5) * Math.min(74, 24 + count * 10);
-        const size =
-          scale * (row ? 0.93 : 1) * (1 - (0.04 * Math.abs(fan)) / 37);
-        const lead = i === 0;
-        const ambience = {
-          ...plant.ambience,
-          ...(lead &&
-            edits.aura && {
-              aura: edits.aura,
-              auraColor: edits.auraColor,
-              auraRadius: edits.auraRadius,
-              auraSpeed: edits.auraSpeed,
-            }),
-          ...(edits.bioPattern && {
-            bioPattern: edits.bioPattern,
-            bioColor: edits.bioColor,
-            bioIntensity: edits.bioIntensity,
+    const { mouth, baseHalf, tie, wrap, top, lipDrop } = vesselLayout(
+      adornment,
+      count,
+      scale,
+    );
+    const bouquet = { ...common, baseR: baseHalf * scale * growth };
+    let spread = 0.72;
+    if (tie) spread = 0.35;
+    else if (wrap) spread = 0.55;
+    const bury = tie ? 0 : 2;
+    output.push({ ...back, ...bouquet, bend: 0, part: "back" });
+    for (const { index: i, tier, x, height, lean } of stemSlots(
+      count,
+      item.composition,
+    )) {
+      const plant = constituents[i]!;
+      const span = count < 12 && !item.composition ? 1 : rows[tier].span;
+      const dx = mouth * spread * span * x;
+      const lead = i === 0;
+      const ambience = {
+        ...plant.ambience,
+        ...(lead &&
+          edits.aura && {
+            aura: edits.aura,
+            auraColor: edits.auraColor,
+            auraRadius: edits.auraRadius,
+            auraSpeed: edits.auraSpeed,
           }),
-          ...(lead &&
-            edits.particles.length && {
-              particles: edits.particles,
-              particleColors: edits.particleColors,
-            }),
-          iridescence: edits.iridescence || plant.ambience.iridescence,
-        };
-        output.push({
-          ...common,
-          ...cache.plant({ ...plant, ambience }, size, fan, true),
-          seed: plant.seed,
-          footY: footY + roundFoot(mouthY * growth),
-          bend: bend * (0.94 + 0.12 * ((plant.seed & 255) / 255)),
-          part: row ? "front" : "rear",
-          ambience,
-        });
-      }
-    output.push({ ...front, ...common, bend: 0, part: "vessel" });
+        ...(edits.bioPattern && {
+          bioPattern: edits.bioPattern,
+          bioColor: edits.bioColor,
+          bioIntensity: edits.bioIntensity,
+        }),
+        ...(lead &&
+          edits.particles.length && {
+            particles: edits.particles,
+            particleColors: edits.particleColors,
+          }),
+        iridescence: edits.iridescence || plant.ambience.iridescence,
+      };
+      output.push({
+        ...bouquet,
+        ...cache.plant({ ...plant, ambience }, scale * height, lean, true),
+        seed: plant.seed,
+        footX: footX + roundFoot(dx * scale * growth),
+        footY: footY + roundFoot((top + lipDrop(dx) + bury) * scale * growth),
+        bend: bend * (0.94 + 0.12 * ((plant.seed & 255) / 255)),
+        part: tier === "front" ? "front" : "rear",
+        ambience,
+      });
+    }
+    output.push({ ...front, ...bouquet, bend: 0, part: "vessel" });
   }
   if (output.length > CAPACITY)
     for (const instance of output) {
@@ -204,4 +221,159 @@ export function pickInstance(
       padded = p;
   }
   return padded;
+}
+
+const rows = {
+  back: { order: 0, span: 0.78, fan: 24, height: 1, drop: 0.14 },
+  middle: { order: 1, span: 1, fan: 32, height: 0.88, drop: 0.12 },
+  front: { order: 2, span: 0.88, fan: 36, height: 0.68, drop: 0.1 },
+};
+
+function goldenStep(count: number) {
+  let step = Math.round(count * 0.61803398875);
+  for (; ; step++) {
+    let a = count,
+      b = step;
+    while (b) [a, b] = [b, a % b];
+    if (a === 1) return step;
+  }
+}
+
+function botanicalSlots(count: number): StemPlacement[] {
+  const slots: StemPlacement[] = [];
+  if (count < 12) {
+    for (let row = 0; row < 2; row++)
+      for (let index = row; index < count; index += 2) {
+        const x = count === 1 ? 0 : (2 * index) / (count - 1) - 1;
+        const lean = x * Math.min(37, 12 + count * 5);
+        slots.push({
+          index,
+          x,
+          lean,
+          tier: row ? "front" : "middle",
+          height: (row ? 0.93 : 1) * (1 - (0.04 * Math.abs(lean)) / 37),
+        });
+      }
+    return slots;
+  }
+  const back = Math.round(count * 0.3),
+    middle = Math.round(count * 0.4);
+  const step = goldenStep(count);
+  // Start the permutation on the lead, then walk all slots exactly once.
+  const center = back + Math.floor(middle / 2);
+  function row(tier: StemTier, n: number) {
+    const { height, drop, fan } = rows[tier];
+    for (let j = 0; j < n; j++) {
+      const index = ((slots.length - center + count) * step) % count;
+      const x = index === 0 ? 0 : (2 * j) / (n - 1) - 1;
+      slots.push({
+        index,
+        tier,
+        x,
+        lean: 2 * Math.round((fan * x) / 2),
+        height: Math.round(50 * height * (1 - drop * x * x)) / 50,
+      });
+    }
+  }
+  row("back", back);
+  row("middle", middle);
+  row("front", count - back - middle);
+  return slots;
+}
+
+function shapeSlot(slot: StemPlacement, plan: CompositionPlan) {
+  const { index, tier } = slot;
+  const bias = clamp(plan.asymmetry, -1, 1),
+    t = slot.x,
+    u = Math.abs(t);
+  let x = t + 0.25 * bias * (1 - u),
+    height = slot.height,
+    lean = slot.lean + 8 * bias;
+  switch (plan.height_arc) {
+    case "crowned":
+      height -= 0.09 * t * t;
+      break;
+    case "even":
+      height = 0.92;
+      break;
+    case "tiered":
+      height = rows[tier].height;
+      break;
+    case "wild":
+      height += 0.11 * Math.sin(index * 2.4);
+      break;
+  }
+  switch (plan.style) {
+    case "dome":
+      height -= 0.13 * t * t;
+      lean *= 0.7;
+      break;
+    case "fan":
+      lean = 40 * x;
+      break;
+    case "cascade":
+      height -= 0.23 * u;
+      lean += 10 * t;
+      break;
+    case "asymmetric":
+      x += 0.28 * (bias || 0.6);
+      height += 0.2 * t * (bias || 0.6);
+      break;
+    case "pyramid":
+      height += 0.12 - 0.32 * u;
+      lean *= 0.45;
+      break;
+    case "meadow":
+      lean = 9 * Math.sin(index * 2.4);
+      height += 0.13 * Math.cos(index * 2.4);
+      break;
+    case "ikebana":
+      x *= 0.6;
+      lean = index % 3 === 0 ? 35 * t : 7 * t;
+      height += index % 3 === 0 ? 0.16 : -0.18;
+      break;
+    case "crescent":
+      height += 0.29 * t * t - 0.15;
+      lean = 32 * x + 9;
+      break;
+  }
+  return { index, tier, x, height, lean };
+}
+
+function stemSlots(count: number, plan?: CompositionPlan | null) {
+  const defaults = botanicalSlots(count);
+  if (!plan) return defaults;
+  const given = new Map<number, StemPlacement>();
+  for (const slot of plan.placements ?? []) {
+    if (
+      !Number.isInteger(slot.index) ||
+      slot.index < 0 ||
+      slot.index >= count ||
+      given.has(slot.index)
+    )
+      continue;
+    if (
+      !Object.hasOwn(rows, slot.tier) ||
+      ![slot.x, slot.height, slot.lean].every(Number.isFinite)
+    )
+      continue;
+    given.set(slot.index, slot);
+  }
+  return defaults
+    .map(fallback => {
+      const slot =
+        given.get(fallback.index) ??
+        (given.size ? fallback : shapeSlot(fallback, plan));
+      return {
+        ...slot,
+        x: clamp(slot.x, -1, 1),
+        height: clamp(slot.height, 0.65, 1.05),
+        lean: clamp(slot.lean, -40, 40),
+      };
+    })
+    .sort(
+      (a, b) =>
+        rows[a.tier].order - rows[b.tier].order ||
+        Math.abs(b.x) - Math.abs(a.x),
+    );
 }

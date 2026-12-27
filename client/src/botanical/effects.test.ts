@@ -249,7 +249,7 @@ test("a second contact shadow cannot punch through the first aura", () => {
 });
 test("archive preserves inks, moon and eclipse tint marks but not selection rings", () => {
   const p = flower("Solar", ["Pollen"]),
-    ring = { ...plant, footX: 42, ambience: undefined };
+    ring = { ...plant, footX: 42, groundX: 42, ambience: undefined };
   const options = { selectedId: ring.id, time: 0.7 },
     plants = [p, ring];
   const raw = readMarks(view, plants, options);
@@ -378,6 +378,7 @@ test("clipped, shaken, overlapping effects keep unique indices and preserve fore
   const plants = AURA_KINDS.map(aura => ({
     ...flower(aura, [...PARTICLE_KINDS]),
     footX: 3,
+    groundX: 3,
     footY: ROOT_Y - getSilhouette(plant.plate).crown.cy + 3,
     groundY: ROOT_Y - getSilhouette(plant.plate).crown.cy + 3,
   }));
@@ -401,6 +402,7 @@ test("benchmark warm buildMarks for 1, 8 and 24 aura plants", () => {
       ...flower(AURA_KINDS[i % AURA_KINDS.length]),
       seed: plant.seed + i,
       footX: 80 + 150 * (i % 6),
+      groundX: 80 + 150 * (i % 6),
       footY: 220 + 245 * Math.floor(i / 6),
       groundY: 220 + 245 * Math.floor(i / 6),
     }));
