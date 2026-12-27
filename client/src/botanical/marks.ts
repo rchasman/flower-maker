@@ -1,3 +1,6 @@
+import { appendCritterShadows, appendCritters } from "./critterMarks.ts";
+import { appendDebris, type Debris } from "./dyingDebris.ts";
+import type { Critter } from "./ecology.ts";
 import type { BloodContext } from "./bloodWasm.ts";
 import { createBloodStipple, type Field, type HeatGrid } from "./fields.ts";
 import type { MergeEffectState } from "../canvas/MergeEffect.ts";
@@ -36,6 +39,8 @@ export function unpackMarks({ count, words }: PackedMarks) {
   });
 }
 export interface MarkOptions {
+  critters?: readonly Critter[];
+  debris?: readonly Debris[];
   light?: LightUniform;
   selectedId?: string | null;
   targetId?: string | null;
@@ -131,6 +136,7 @@ export function buildMarksReference(
           behind,
         );
   appendEffects(
+    height,
     instances,
     options,
     put,
@@ -140,6 +146,7 @@ export function buildMarksReference(
   return { count, words: words.subarray(0, count * 2) };
 }
 function appendEffects(
+  height: number,
   instances: readonly Instance[],
   options: MarkOptions,
   put: Plot,
@@ -147,7 +154,10 @@ function appendEffects(
   occupied: (x: number, y: number) => boolean,
 ) {
   const { time = 0 } = options;
-  // Deposit every shadow first. A later plant must not erase earlier stipple.
+  if (options.critters) {
+    appendCritterShadows(put, options.critters, occupied, height);
+    appendCritters(put, lit, options.critters, true);
+  }
   const plants = instances.filter(
     p =>
       p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel",
@@ -158,6 +168,8 @@ function appendEffects(
     appendGrowthMotes(lit, p, time);
   }
   if (options.bloomBursts) appendBloomBursts(lit, options.bloomBursts);
+  if (options.debris) appendDebris(put, lit, options.debris, time);
+  if (options.critters) appendCritters(put, lit, options.critters, false);
   if (options.tether) {
     const { x1, y1, x2, y2 } = options.tether,
       len = Math.ceil(Math.hypot(x2 - x1, y2 - y1));
@@ -285,7 +297,7 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
       count = stipple(f, strength, width, height, dx, dy, slots, output, count);
       data = mem.i32(stage, stageSize);
     };
-    appendEffects(instances, options, plot(0), lit, (x, y) => {
+    appendEffects(height, instances, options, plot(0), lit, (x, y) => {
       flush();
       return !!mem.u32(slots, n)[x + dx + (y + dy) * width];
     });
