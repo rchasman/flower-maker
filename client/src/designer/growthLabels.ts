@@ -21,7 +21,9 @@ interface Frame {
   reduced: boolean;
 }
 
-const W = 216;
+const W = 232;
+const H = 204;
+const COMPACT_H = 56;
 const inset = 8;
 type Side = "right" | "left";
 const sides: Side[] = ["right", "left"];
@@ -151,7 +153,8 @@ function place(
   }
   data(label.node, "side", label.side);
   const lead = label.side === "right" ? x - foot.x : foot.x - x - W;
-  const hidden = lead <= 4 || y + 9 < foot.y - 1.7 * r || y + 9 > foot.y;
+  const leadY = y + 14;
+  const hidden = lead <= 4 || leadY < foot.y - 1.7 * r || leadY > foot.y;
   data(label.node, "lead", hidden ? "hidden" : "visible");
   if (!hidden && lead !== label.lead) {
     label.lead = lead;
@@ -223,7 +226,7 @@ export function createGrowthLabels(stage: HTMLElement) {
         now,
         reduced || label.doneAt !== undefined,
       );
-      place(label, plant.foot, compact ? 48 : 132, placed, frame);
+      place(label, plant.foot, compact ? COMPACT_H : H, placed, frame);
     }
   }
   return {

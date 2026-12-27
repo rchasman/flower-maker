@@ -85,6 +85,8 @@ interface Note extends DisplayRow {
   heading?: DisplayRow;
 }
 
+const WINDOW_ROWS = 11;
+
 export class YamlReadout {
   title = "";
   rows: readonly DisplayRow[] = [];
@@ -116,14 +118,15 @@ export class YamlReadout {
 
   private window() {
     const rows: DisplayRow[] = [];
-    // Walk back seven lines, keeping one extra line for a clipped group's heading.
+    // Keep one extra line for a clipped group's heading.
     let start = this.visible.length;
-    while (start && rows.length < 7) {
+    while (start && rows.length < WINDOW_ROWS) {
       const note = this.visible[--start]!;
       rows.unshift(note);
       if (
         note.heading &&
-        (rows.length === 7 || note.parent !== this.visible[start - 1]?.parent)
+        (rows.length === WINDOW_ROWS ||
+          note.parent !== this.visible[start - 1]?.parent)
       )
         rows.unshift(note.heading);
     }

@@ -8,8 +8,12 @@
   .growth-label {
     position: absolute;
     inset: 0 auto auto 0;
-    width: 216px;
-    height: 132px;
+    width: 232px;
+    height: 204px;
+    background: rgba(9, 9, 9, 0.74);
+    padding: 6px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    --label-rule: var(--leaf);
     contain: layout style;
     will-change: transform;
     opacity: 0.86;
@@ -26,15 +30,19 @@
     }
   }
   .growth-label[data-density="compact"] {
-    height: 48px;
+    height: 56px;
+  }
+  .growth-label[data-density="compact"] .growth-label__rows {
+    line-height: 12px;
+  }
+  .growth-label[data-remote="true"] {
+    --label-rule: var(--rule-strong);
   }
   .growth-label[data-side="right"] {
-    border-left: 1px solid var(--rule-strong);
-    padding-left: 8px;
+    border-left: 2px solid var(--label-rule);
   }
   .growth-label[data-side="left"] {
-    border-right: 1px solid var(--rule-strong);
-    padding-right: 8px;
+    border-right: 2px solid var(--label-rule);
   }
   .growth-label[data-held="true"] {
     opacity: 0.45;
@@ -69,10 +77,10 @@
   .growth-label__row[data-header] {
     color: var(--leaf);
   }
-  .growth-label__row:nth-last-child(6) {
+  .growth-label__row:nth-last-child(10) {
     opacity: 0.65;
   }
-  .growth-label__row:nth-last-child(7) {
+  .growth-label__row:nth-last-child(11) {
     opacity: 0.4;
   }
   .growth-label[data-density="compact"]
@@ -81,7 +89,7 @@
   }
   .growth-label__lead {
     position: absolute;
-    top: 9px;
+    top: 14px;
     width: var(--lead);
     height: 1px;
     background: var(--leaf);

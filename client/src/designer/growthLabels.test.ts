@@ -140,7 +140,7 @@ test("edge flips persist in free space and reduced motion snaps the new slot", (
   foot.x = 960;
   draw(16, { reduced: true });
   expect(label.dataset.side).toBe("left");
-  expect(label.style.transform).toBe("translate3d(669.5px, 267.5px, 0)");
+  expect(label.style.transform).toBe("translate3d(653.5px, 231.5px, 0)");
   for (const x of [500, 501, 499]) {
     foot.x = x;
     draw(32);
@@ -182,7 +182,7 @@ test("drag follows the foot directly; reduced motion flushes waiting rows", () =
   expect(label.dataset.density).toBe("compact");
   expect(label.style.transform).toStartWith("translate3d(625.5px,");
   draw(32, { heldSid: 1, reduced: true });
-  expect(label.style.transform).toBe("translate3d(625.5px, 309.5px, 0)");
+  expect(label.style.transform).toBe("translate3d(625.5px, 305.5px, 0)");
   expect(rows.children.map(row => row.textContent)).toEqual([
     "stem:",
     "  width: 2",
