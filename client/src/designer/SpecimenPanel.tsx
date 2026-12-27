@@ -1,6 +1,5 @@
 import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
 import { isRecord, parseSpec } from "../lib/utils.ts";
-import { OrderFlow } from "../orders/OrderFlow.tsx";
 import { useSession } from "../session/SessionProvider.tsx";
 import type { ArrangementMeta } from "../spacetime/arrangements.ts";
 import type { FlowerSession } from "../spacetime/types.ts";
@@ -125,11 +124,6 @@ export function SpecimenPanel({
         />
       </section>
       <footer className="specimen-footer">
-        <OrderFlow
-          key={String(session.id)}
-          session={session}
-          specYaml={specYaml}
-        />
         <div className="designer-actions">
           <button type="button" className="btn" onClick={() => onCombine(sid)}>
             Combine

@@ -46,30 +46,38 @@
     padding-inline: var(--space-6);
   }
 
-  .growth-entry + .growth-entry {
-    border-top: 1px solid var(--rule);
-    margin-top: var(--space-3);
-    padding-top: var(--space-3);
+  .grow-view {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
   }
 
-  .growth-name {
-    flex: 1 1 7rem;
+  .growth-dock {
+    position: sticky;
+    bottom: calc(-1 * var(--space-4));
+    z-index: 1;
+    height: 0;
+    margin-top: auto;
   }
 
-  .growth-answers,
-  .order-details pre {
-    background: var(--ground);
-    color: var(--ink-2);
+  .growth-dock__card {
+    position: absolute;
+    inset: auto 0 0;
+    display: grid;
+    gap: var(--space-2);
     padding: var(--space-3);
-    margin: var(--space-2) 0 0;
-    overflow: auto;
-    white-space: pre-wrap;
-    max-height: 10rem;
-    overscroll-behavior: contain;
+    background: var(--raised);
+    border: 1px solid var(--rule-strong);
+    overflow-wrap: anywhere;
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+
+  .growth-dock__card .btn--quiet {
+    margin-left: auto;
   }
 
   .template-picker h3,
-  .growth-name,
   .stems-empty,
   .stem-description .serif,
   .scientific-name {
@@ -88,6 +96,7 @@
   }
 
   .template-tile {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -99,6 +108,18 @@
     font-size: 0.875rem;
     line-height: 1.35;
     min-width: 0;
+  }
+
+  .template-tile__badge {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    max-width: calc(100% - 2px);
+    padding: var(--space-1);
+    background: var(--panel);
+    color: var(--leaf-light);
+    font-size: 0.75rem;
+    pointer-events: none;
   }
 
   .template-tile img {
@@ -116,7 +137,6 @@
   }
 
   .template-tile:hover:not(:disabled),
-  .template-tile[aria-busy="true"] .caption,
   .stem-description:hover:not(:disabled) .serif,
   .trait-field[data-edited="true"] {
     color: var(--leaf-light);
@@ -185,7 +205,6 @@
   }
 
   .stem-members summary,
-  .order-details summary,
   .trait-editor summary {
     cursor: pointer;
     padding-block: var(--space-2);
@@ -194,7 +213,6 @@
   }
 
   .stem-members summary:hover,
-  .order-details summary:hover,
   .trait-editor summary:hover,
   .trait-editor details[open] summary {
     color: var(--ink);
@@ -268,19 +286,8 @@
     border-top: 1px solid var(--rule-strong);
   }
 
-  .specimen-footer,
-  .order-flow {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-2);
-  }
-
   .specimen-footer .designer-actions .btn {
     flex: 1;
-  }
-
-  .specimen-footer:has(details[open]) {
-    position: static;
   }
 
   .field-bar {
@@ -312,7 +319,7 @@
   @media (pointer: coarse) {
     .field-bar .segmented__item,
     .field-bar .btn,
-    .grow-panel .btn,
+    .grow-view .btn,
     .stems-panel .btn,
     .specimen-panel .btn {
       min-height: var(--control-h);
