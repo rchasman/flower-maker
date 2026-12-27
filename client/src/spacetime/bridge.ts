@@ -15,6 +15,7 @@ import {
   inheritedMeta,
   levelForCount,
   overridesBySession,
+  parseArrangementMeta,
   type ArrangementFlower,
   type ArrangementMeta,
 } from "./arrangements.ts";
@@ -270,14 +271,25 @@ export async function handleMerge(
 
   try {
     onNamingChange?.(true);
-    const stems = [
-      ...flowersOf(rowsA, specA.spec),
-      ...flowersOf(rowsB, specB.spec),
-    ];
+    const stemsA = flowersOf(rowsA, specA.spec);
+    const stemsB = flowersOf(rowsB, specB.spec);
+    const stems = [...stemsA, ...stemsB];
     const totalCount = stems.length;
-    const parentAdornments = [...rowsA, ...rowsB]
-      .filter(o => o.partPath === "arrangement")
-      .flatMap(o => parseSpec(o.overrideJson) ?? []);
+    // Match the larger parent's inherited look until the florist chooses a new one.
+    const parents =
+      stemsA.length >= stemsB.length ? [rowsA, rowsB] : [rowsB, rowsA];
+    const parentRows = parents.flat().filter(o => o.partPath === "arrangement");
+    const preferredParentContainer = parentRows
+      .map(
+        row =>
+          parseArrangementMeta(row.overrideJson)?.adornment_spec?.container
+            .type,
+      )
+      .find(type => type !== undefined);
+    const mergeSeed = sessionAId ^ sessionBId;
+    const parentAdornments = parentRows.flatMap(
+      o => parseSpec(o.overrideJson) ?? [],
+    );
 
     const res = await fetch("/api/flower/combine", {
       method: "POST",
@@ -291,7 +303,11 @@ export async function handleMerge(
           .split(" ")
           .at(-1),
         constituents: summarizeConstituents(stems),
-        rung: containerForCount(totalCount),
+        rung: containerForCount(
+          totalCount,
+          preferredParentContainer,
+          mergeSeed,
+        ),
         parent_adornments:
           parentAdornments.length > 0 ? parentAdornments : undefined,
       }),

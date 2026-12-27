@@ -4,6 +4,7 @@ import type {
   StemPlacement,
   StemTier,
 } from "../spacetime/arrangements.ts";
+import type { StructureLayout } from "./structures.ts";
 import type { PlantTraits } from "./traits.ts";
 import { ROOT_X, ROOT_Y, TILE_W, TILE_H, type Plate } from "./bake.ts";
 import { CAPACITY, PlateCache, type SlottedPlate } from "./plates.ts";
@@ -59,6 +60,46 @@ export function depthScale(
     return previous;
   return 0.8 + 0.065 * Math.round(z);
 }
+const SPAN = { back: 0.92, middle: 1, front: 0.96 };
+const CEILING = { back: 1.05, middle: 0.92, front: 0.76 };
+
+function seatStem(l: StructureLayout, slot: StemPlacement) {
+  const { tier, x, index } = slot;
+  let dx = l.mouth * (l.type === "parterre" ? 0.94 : 0.86) * SPAN[tier] * x;
+  let y = l.top + l.lipDrop(dx);
+  let lean = clamp(slot.lean, -26, 26);
+  let fit = 1;
+  if (l.type === "arch" || (l.type === "trough" && l.grand)) {
+    dx = (tier === "back" ? 45 : 40) * x;
+    y = l.top;
+    lean = 0.25 * slot.lean - 6 * x ** 3;
+    fit = 0.85;
+  } else if (l.type === "parterre") {
+    lean = clamp(slot.lean, -14, 14);
+  } else if (l.type === "fountain") {
+    const upper = tier === "back" || index === 0;
+    let bowl = upper ? l.bowls.at(-1) : undefined;
+    if (!upper && l.grand && tier === "middle") bowl = l.bowls[0];
+    if (bowl) {
+      dx = bowl.half * 0.76 * x;
+      y = bowl.y + bowl.ry * Math.sqrt(Math.max(0, 1 - (dx / bowl.half) ** 2));
+      fit = 0.9;
+    } else {
+      const side = Math.sign(x) || (index % 2 ? 1 : -1);
+      const inner = l.bowls[0]!.half + 4;
+      dx = side * (inner + Math.abs(x) * (0.86 * l.mouth - inner));
+      y = l.top + l.lipDrop(dx);
+    }
+  }
+  const height = Math.max(0.62, Math.min(slot.height, CEILING[tier]) * fit);
+  return {
+    dx,
+    y: y + 2,
+    lean: 2 * Math.round(lean / 2),
+    height: Math.round(height * 50) / 50,
+  };
+}
+
 export function expandInstances(
   items: readonly Placement[],
   cache: PlateCache,
@@ -110,24 +151,28 @@ export function expandInstances(
       (vessel ??= bakeVesselPlates(adornment, count, seed, scale));
     const back = cache.get("back" + key, () => getVessel().back);
     const front = cache.get("front" + key, () => getVessel().front);
-    const { mouth, baseHalf, tie, wrap, top, lipDrop } = vesselLayout(
-      adornment,
-      count,
-      scale,
-    );
+    const { mouth, baseHalf, tie, wrap, top, lipDrop, structure } =
+      vesselLayout(adornment, count, scale, seed);
     const bouquet = { ...common, baseR: baseHalf * scale * growth };
     let spread = 0.72;
     if (tie) spread = 0.35;
     else if (wrap) spread = 0.55;
     const bury = tie ? 0 : 2;
     output.push({ ...back, ...bouquet, bend: 0, part: "back" });
-    for (const { index: i, tier, x, height, lean } of stemSlots(
-      count,
-      item.composition,
-    )) {
+    const slots = stemSlots(count, item.composition);
+    if (structure || item.composition) slots.sort(drawOrder);
+    for (const slot of slots) {
+      const { index: i, tier, x } = slot;
       const plant = constituents[i]!;
-      const span = count < 12 && !item.composition ? 1 : rows[tier].span;
-      const dx = mouth * spread * span * x;
+      let { height, lean } = slot;
+      let dx: number, y: number;
+      if (structure) {
+        ({ dx, y, height, lean } = seatStem(structure, slot));
+      } else {
+        const span = count < 12 && !item.composition ? 1 : rows[tier].span;
+        dx = mouth * spread * span * x;
+        y = top + lipDrop(dx) + bury;
+      }
       const lead = i === 0;
       const ambience = {
         ...plant.ambience,
@@ -155,7 +200,7 @@ export function expandInstances(
         ...cache.plant({ ...plant, ambience }, scale * height, lean, true),
         seed: plant.seed,
         footX: footX + roundFoot(dx * scale * growth),
-        footY: footY + roundFoot((top + lipDrop(dx) + bury) * scale * growth),
+        footY: footY + roundFoot(y * scale * growth),
         bend: bend * (0.94 + 0.12 * ((plant.seed & 255) / 255)),
         part: tier === "front" ? "front" : "rear",
         ambience,
@@ -340,6 +385,12 @@ function shapeSlot(slot: StemPlacement, plan: CompositionPlan) {
   return { index, tier, x, height, lean };
 }
 
+function drawOrder(a: StemPlacement, b: StemPlacement) {
+  return (
+    rows[a.tier].order - rows[b.tier].order || Math.abs(b.x) - Math.abs(a.x)
+  );
+}
+
 function stemSlots(count: number, plan?: CompositionPlan | null) {
   const defaults = botanicalSlots(count);
   if (!plan) return defaults;
@@ -359,21 +410,15 @@ function stemSlots(count: number, plan?: CompositionPlan | null) {
       continue;
     given.set(slot.index, slot);
   }
-  return defaults
-    .map(fallback => {
-      const slot =
-        given.get(fallback.index) ??
-        (given.size ? fallback : shapeSlot(fallback, plan));
-      return {
-        ...slot,
-        x: clamp(slot.x, -1, 1),
-        height: clamp(slot.height, 0.65, 1.05),
-        lean: clamp(slot.lean, -40, 40),
-      };
-    })
-    .sort(
-      (a, b) =>
-        rows[a.tier].order - rows[b.tier].order ||
-        Math.abs(b.x) - Math.abs(a.x),
-    );
+  return defaults.map(fallback => {
+    const slot =
+      given.get(fallback.index) ??
+      (given.size ? fallback : shapeSlot(fallback, plan));
+    return {
+      ...slot,
+      x: clamp(slot.x, -1, 1),
+      height: clamp(slot.height, 0.65, 1.05),
+      lean: clamp(slot.lean, -40, 40),
+    };
+  });
 }

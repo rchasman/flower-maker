@@ -1,7 +1,9 @@
 import {
   containerForCount,
+  isStructureType,
   type AdornmentSpec,
 } from "../spacetime/arrangements.ts";
+import { structureLayout, bakeStructurePlates } from "./structures.ts";
 import { inkRamp, type RGB } from "./inks.ts";
 import { Raster, ink, fract, oval, clamp, smooth } from "./raster.ts";
 
@@ -13,7 +15,7 @@ function dye(c: RGB) {
     b: Math.round(c.b * k),
   });
 }
-function dimensions(type: string, base: string, count: number) {
+function dimensions(type: string, count: number) {
   type Range = [number, number];
   function grow(
     tier: number,
@@ -39,8 +41,6 @@ function dimensions(type: string, base: string, count: number) {
   if (type === "wrap") return grow(0, [4, 6], [20, 23], [20, 23], [31, 34]);
   if (type === "basket") return grow(1, [7, 9], [26, 29], [26, 29], [24, 27]);
   if (type === "vase") return grow(2, [10, 14], [31, 35], [29, 31], [42, 48]);
-  if (base === "plinth")
-    return grow(4, [24, 40], [47, 52], [46, 50], [46, 54], [22, 26], [11, 13]);
   return grow(3, [15, 23], [37, 44], [33, 40], [44, 50], [16, 18], [9, 10]);
 }
 
@@ -64,16 +64,16 @@ function silhouette(type: string, tier: number, rim: number) {
     };
   }
   if (tier === 2) return turned(0.22, 0.58, 0.55, 0.93, 0.5, 0.56);
-  if (tier === 3) return turned(0.24, 0.7, 0.5, 0.88, 0.3, 0.48);
-  return turned(0.18, 0.86, 0.4, 0.84, 0.22, 0.5);
+  return turned(0.24, 0.7, 0.5, 0.88, 0.3, 0.48);
 }
 
 export function vesselLayout(
   adornment: AdornmentSpec | null | undefined,
   count: number,
   depthScale: number,
+  seed = 0,
 ) {
-  const rung = containerForCount(count);
+  const rung = containerForCount(count, adornment?.container.type, seed);
   const type = rung?.container ?? adornment?.container.type ?? "tie";
   const base = rung?.base ?? adornment?.base?.type ?? "none";
   const color = adornment?.container.color ?? { r: 112, g: 129, b: 171 };
@@ -81,7 +81,24 @@ export function vesselLayout(
     type: "twine",
     color: { r: 227, g: 176, b: 100 },
   };
-  const dims = dimensions(type, base, count);
+  if (isStructureType(type)) {
+    const structure = structureLayout(type, count, depthScale);
+    return {
+      ...structure,
+      structure,
+      tier: count < 24 ? 3 : 4,
+      height: -structure.top,
+      material: adornment?.container.material === "marble" ? "marble" : "stone",
+      base,
+      color,
+      accent,
+      tie: false,
+      wrap: false,
+      basket: false,
+      urn: false,
+    };
+  }
+  const dims = dimensions(type, count);
   const { width, mouth, height, tier } = dims;
   let material = adornment?.container.material ?? "ceramic";
   if (tier >= 2 && ["kraft", "tissue", "silk", "wicker"].includes(material))
@@ -95,10 +112,10 @@ export function vesselLayout(
     tie ? 0 : ry * Math.sqrt(Math.max(0, 1 - (x / mouth) ** 2));
   let baseHalf = width * profile(1);
   if (base === "pedestal") baseHalf = width * 0.72;
-  else if (base === "plinth") baseHalf = width * 0.86;
   else if (base === "saucer") baseHalf = width + 3;
   return {
     ...dims,
+    structure: undefined,
     type,
     material,
     color,
@@ -119,7 +136,10 @@ export function vesselLayout(
   };
 }
 
-type Layout = ReturnType<typeof vesselLayout>;
+type Layout = Extract<
+  ReturnType<typeof vesselLayout>,
+  { structure: undefined }
+>;
 
 function drawBase(front: Raster, { base, foot, baseHalf }: Layout) {
   if (!foot) return;
@@ -133,18 +153,6 @@ function drawBase(front: Raster, { base, foot, baseHalf }: Layout) {
       if (h < bottom + 1) return ink(6, 5, 225);
       return ink(6, 5, tone);
     }
-    if (base === "plinth") {
-      if (h < 4) return course(0, 4, 1, 142);
-      if (h < 7) return course(4, 7, 0.92, 112);
-      if (h >= foot - 5) return course(foot - 5, foot, 0.94, 92);
-      const edge = 0.8 * baseHalf - u;
-      if (edge < 0) return 0;
-      const bevel = Math.min(edge - 3, h - 9, foot - 7 - h);
-      if (bevel < 0) return course(7, foot - 5, 0.8, 108);
-      if (bevel < 1.5)
-        return ink(6, 5, h < 10.5 || (x > 0 && edge < 4.5) ? 36 : 210);
-      return ink(6, 5, 150);
-    }
     const tone = 76 + 83 * (x / baseHalf + 0.24) ** 2;
     if (base === "saucer") return course(0, foot, 1, tone);
     if (h < 4) return course(0, 4, 1, tone);
@@ -156,12 +164,11 @@ function drawBase(front: Raster, { base, foot, baseHalf }: Layout) {
 
 function drawHandles(
   front: Raster,
-  { width, reach, tier, height, top, mouth }: Layout,
+  { width, reach, height, top, mouth }: Layout,
 ) {
-  const grand = tier === 4,
-    q = grand ? 2.4 : 1.8,
+  const q = 1.8,
     X = width + reach - q,
-    r = grand ? 5 : 4;
+    r = 4;
   const eye = X - r,
     lower = width * 0.85;
   for (const side of [-1, 1]) {
@@ -230,12 +237,11 @@ function drawHandles(
       });
     }
     volute(eye, 3, r);
-    if (grand) volute(lower, height * 0.68, 4);
   }
 }
 function drawRelief(
   front: Raster,
-  { mouth, top, ry, lipDrop, lipH, width, height, profile, tier }: Layout,
+  { mouth, top, ry, lipDrop, lipH, width, height, profile }: Layout,
 ) {
   front.box(0, top, mouth, ry + lipH + 3, (x, y) => {
     const dx = x - 4 * Math.round(x / 4),
@@ -247,29 +253,13 @@ function drawRelief(
       return 0;
     return ink(6, 6, 106 + 80 * (dx + dy));
   });
-  if (tier !== 4) return;
-  const center = top + 0.3 * height;
-  front.box(0, center, width, 4.5, (x, y) => {
-    const u = Math.abs(x);
-    if (u < 9 || u > width * profile(0.3 + y / height)) return 0;
-    const dx = ((u - 9) % 7) - 3.5,
-      dy = Math.abs(y) - 2;
-    if (!oval(dx, dy - 0.42 * dx, 3.5, 1.65)) return 0;
-    return ink(6, 6, 115 + 85 * (dy - 0.42 * dx));
-  });
-  front.box(0, center, 7, 7, (x, y) => {
-    const d = Math.hypot(x, y);
-    if (d > 7) return 0;
-    if (d >= 5.5) return ink(6, 6, 30);
-    return ink(6, 6, 120 + 70 * Math.cos(6 * Math.atan2(y, x)));
-  });
 }
 
 function drawAccent(
   front: Raster,
   { accent, tier, wrap, tie, basket, width, profile, height, top }: Layout,
 ) {
-  if (accent.type === "none" || tier === 4) return;
+  if (accent.type === "none") return;
   let position = 0.25;
   if (accent.type === "trim") position = 0.09;
   else if (wrap) position = 0.64;
@@ -312,7 +302,9 @@ export function bakeVesselPlates(
   seed: number,
   depthScale: number,
 ) {
-  const layout = vesselLayout(adornment, count, depthScale);
+  const layout = vesselLayout(adornment, count, depthScale, seed);
+  if (layout.structure)
+    return bakeStructurePlates(layout.type, adornment, count, seed, depthScale);
   const {
     material,
     color,
@@ -373,16 +365,9 @@ export function bakeVesselPlates(
       tone += 57 * Math.cos(light * 14);
     if (tie && Math.abs(x) > 1 && fract((x + y * 0.27) / 3) < 0.26) return 0;
     if (f > 0.93) tone += 53;
-    const grand = tier === 4,
-      g = fract(((light + 1) * (grand ? 15 : 11)) / 2);
-    const start = grand
-      ? 0.46 * height + 4 * Math.abs(Math.sin(Math.PI * g))
-      : 0.3 * height;
-    if (tier >= 3 && drop >= start && f <= 0.74) {
-      const depth = grand ? -1 : 1;
-      tone +=
-        depth * (44 * Math.sin(Math.PI * g) + 52 * Math.sin(2 * Math.PI * g));
-      if (grand && g < 0.12) tone = 30;
+    if (tier >= 3 && f >= 0.3 && f <= 0.74) {
+      const g = fract(((light + 1) * 11) / 2);
+      tone += 44 * Math.sin(Math.PI * g) + 52 * Math.sin(2 * Math.PI * g);
     } else if (Math.abs(x + 0.52 * w) < (tier >= 2 ? 1.3 : 0.072 * w))
       tone = 24;
     return ink(6, 7, tone, Math.floor(64 + 29 * light));

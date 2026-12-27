@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type AdornmentSpec,
+  type ContainerMaterial,
   type ContainerType,
+  type StructureType,
   type BaseType,
   type CompositionPlan,
   type StemPlacement,
@@ -90,6 +93,38 @@ describe("inheritedMeta", () => {
     expect(inheritedMeta("3", bySession)?.name).toBe("silk");
   });
 
+  test("a merge inherits the design but not the parent's stem indices", () => {
+    const design: CompositionPlan = {
+      style: "fan",
+      height_arc: "tiered",
+      asymmetry: 0.25,
+    };
+    const placements: StemPlacement[] = [
+      { index: 1, tier: "front", x: 0, lean: 4, height: 0.8 },
+    ];
+    const adornment_spec = parseArrangementMeta(
+      dressed("silk").overrideJson,
+    )!.adornment_spec!;
+    const parent = row(
+      "arrangement",
+      JSON.stringify({
+        adornment_spec,
+        composition: { ...design, placements },
+      }),
+    );
+    const sessions = new Map(bySession).set("1", [
+      row("constituent:0", "a"),
+      row("constituent:1", "b"),
+      parent,
+    ]);
+    expect(inheritedMeta("1", sessions)?.composition?.placements).toEqual(
+      placements,
+    );
+    const inherited = inheritedMeta("3", sessions);
+    expect(inherited?.composition).toStrictEqual(design);
+    expect(inherited?.adornment_spec).toEqual(adornment_spec);
+  });
+
   test("its own look wins once it has one", () => {
     const own = new Map(bySession).set("3", [
       ...bySession.get("3")!,
@@ -103,7 +138,7 @@ describe("inheritedMeta", () => {
   });
 });
 
-test("container and level advance at every merge threshold through sixty stems", () => {
+test("container and level advance through the centerpiece threshold", () => {
   let count = 1;
   for (const [level, last, container, base] of [
     [1, 1, null, null],
@@ -112,7 +147,6 @@ test("container and level advance at every merge threshold through sixty stems",
     [4, 9, "basket", "none"],
     [5, 14, "vase", "none"],
     [6, 23, "urn", "pedestal"],
-    [7, 60, "urn", "plinth"],
   ] satisfies [number, number, ContainerType | null, BaseType | null][]) {
     for (; count <= last; count++) {
       expect(levelForCount(count)).toBe(level);
@@ -120,6 +154,69 @@ test("container and level advance at every merge threshold through sixty stems",
       expect(rung?.container ?? null).toBe(container);
       expect(rung?.base ?? null).toBe(base);
     }
+  }
+});
+
+const structures: StructureType[] = ["trough", "parterre", "fountain", "arch"];
+
+test("centerpieces allow a trough instead of the default pedestal urn", () => {
+  const options: ContainerType[] = ["urn", "trough"];
+  for (let count = 15; count <= 23; count++) {
+    expect(containerForCount(count)).toEqual({
+      container: "urn",
+      base: "pedestal",
+      options,
+    });
+    expect(containerForCount(count, "trough")).toEqual({
+      container: "trough",
+      base: "none",
+      options,
+    });
+  }
+});
+
+test("installations honor legal preferences and replace stale urns by seed", () => {
+  for (let count = 24; count <= 60; count++) {
+    expect(levelForCount(count)).toBe(7);
+    const chosen = new Set<ContainerType>();
+    for (let seed = 0; seed < 16; seed++) {
+      const fallback = containerForCount(count, undefined, seed)!;
+      expect(fallback.options).toEqual(structures);
+      expect(fallback.base).toBe("none");
+      expect(containerForCount(count, undefined, seed)).toEqual(fallback);
+      expect(containerForCount(count, "urn", seed)).toEqual(fallback);
+      chosen.add(fallback.container);
+    }
+    expect(chosen).toEqual(new Set(structures));
+    for (const container of structures) {
+      expect(containerForCount(count, container)).toEqual({
+        container,
+        base: "none",
+        options: structures,
+      });
+    }
+  }
+});
+
+test("architectural materials and legacy containers round-trip through saved metadata", () => {
+  const materials: ContainerMaterial[] = ["stone", "marble"];
+  const pairs: Omit<AdornmentSpec["container"], "color">[] = [
+    ...structures.flatMap(type =>
+      materials.map(material => ({ type, material })),
+    ),
+    { type: "tie", material: "silk" },
+    { type: "urn", material: "ceramic" },
+  ];
+  const color = { r: 120, g: 135, b: 150 };
+  for (const pair of pairs) {
+    const adornment_spec: AdornmentSpec = {
+      container: { ...pair, color },
+      accent: { type: "none", color },
+      mood: "calm",
+    };
+    const meta = parseArrangementMeta(JSON.stringify({ adornment_spec }));
+    expect(meta?.adornment_spec).toEqual(adornment_spec);
+    expect(parseArrangementMeta(JSON.stringify(meta))).toEqual(meta);
   }
 });
 

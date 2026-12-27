@@ -1,10 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { FlowerSession } from "./types.ts";
 import { Identity, Timestamp } from "spacetimedb";
+import { bouquet } from "../canvas/garden.ts";
+import type { AdornmentSpec } from "./arrangements.ts";
 import * as connection from "./connection.ts";
 import {
   wireToWasm,
   gardenBed,
+  handleMerge,
   sessionDeleteHandler,
   setCanvasViewport,
   summarizeConstituents,
@@ -43,6 +46,61 @@ aura: { kind: Glow }
     head_count: 3,
     aura: "Glow",
   });
+});
+
+const color = { r: 1, g: 0.5, b: 0 };
+const arch = {
+  container: { type: "arch", material: "stone", color },
+  accent: { type: "none", color },
+  mood: "dramatic",
+} satisfies AdornmentSpec;
+
+test("a merge sends the parent arch and all installation options even beyond 40 stems", async () => {
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    sessionId: 2n,
+    partPath: `constituent:${index}`,
+    overrideJson: "name: Iris",
+  }));
+  rows.push({
+    sessionId: 2n,
+    partPath: "arrangement",
+    overrideJson: JSON.stringify({ adornment_spec: arch }),
+  });
+  const db = {
+    flowerSession: { id: { find: (id: bigint) => ({ id }) } },
+    flowerSpec: { sessionId: { find: () => ({ spec: "name: Iris" }) } },
+    partOverride: { iter: () => rows },
+  };
+  const reducers = { mergeSessions() {}, setMergeArrangement() {} };
+  const post = spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+  try {
+    // @ts-expect-error Only the merge tables and reducers are needed.
+    await handleMerge({ db, reducers }, 1, 2, [50, 50]);
+    const [url, init] = post.mock.calls[0]!;
+    expect(url).toBe("/api/flower/combine");
+    if (typeof init?.body !== "string") throw new Error("Expected a JSON body");
+    const body: unknown = JSON.parse(init.body);
+    expect(body).toMatchObject({
+      total_count: 41,
+      rung: {
+        container: "arch",
+        base: "none",
+        options: ["trough", "parterre", "fountain", "arch"],
+      },
+    });
+  } finally {
+    post.mockRestore();
+  }
+});
+
+test("a bouquet preserves the florist's chosen arch", () => {
+  const flowers = Array.from({ length: 24 }, (_, sid) => ({
+    sid,
+    spec: "name: Iris",
+  }));
+  expect(
+    bouquet(flowers, { adornment_spec: arch })?.adornment?.container.type,
+  ).toBe("arch");
 });
 
 test("only a deleted own design wilts before simulation removal", () => {

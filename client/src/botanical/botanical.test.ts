@@ -1,5 +1,8 @@
 import type {
+  AdornmentSpec,
   CompositionPlan,
+  StemTier,
+  StructureType,
   StemPlacement,
 } from "../spacetime/arrangements.ts";
 import { PLANT_KEY } from "./emitters.ts";
@@ -11,7 +14,13 @@ import { parsePlantTraits, traitsCacheKey } from "./traits.ts";
 import { bakePlant, ROOT_X, ROOT_Y, TILE_W, TILE_H } from "./bake.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { PlateCache } from "./plates.ts";
-import { expandInstances, pickInstance, texelAt } from "./placement.ts";
+import { vesselLayout } from "./vessel.ts";
+import {
+  expandInstances,
+  materialAt,
+  pickInstance,
+  texelAt,
+} from "./placement.ts";
 import { composeFrame } from "./canvasPress.ts";
 import { PALETTE, SOIL_INKS } from "./inks.ts";
 import { mixInk } from "./lighting.ts";
@@ -321,8 +330,132 @@ test("spread feet settle under the curved lip and share a single ground contact"
     }
 });
 
+function installation(count: number, type: StructureType) {
+  const color = { r: 150, g: 126, b: 100 };
+  const adornment: AdornmentSpec = {
+    container: { type, material: "stone", color },
+    accent: { type: "none", color },
+    mood: "calm",
+  };
+  return { ...arrangement(count), adornment };
+}
+
+const structures: StructureType[] = ["trough", "parterre", "fountain", "arch"];
+const tiers: StemTier[] = ["back", "middle", "front"];
+
+test("structure lips cover each seated foot and its neighboring pixels", () => {
+  for (const type of structures) {
+    for (const count of [28, 36]) {
+      const item = installation(count, type);
+      const layout = vesselLayout(
+        item.adornment,
+        count,
+        1,
+        item.traits.seed,
+      ).structure!;
+      expect(layout).toMatchObject({ type, grand: count === 36 });
+      const cache = new PlateCache();
+      for (const tier of tiers) {
+        for (let step = -20; step <= 20; step++) {
+          const x = step / 20;
+          const composition: CompositionPlan = {
+            style: "fan",
+            height_arc: "even",
+            asymmetry: 0,
+            placements: [0, 1].map(index => ({
+              index,
+              tier,
+              x,
+              lean: 0,
+              height: 1,
+            })),
+          };
+          const parts = expandInstances([{ ...item, composition }], cache);
+          const front = parts.at(-1)!;
+          for (const index of [0, 1]) {
+            const stem = parts.slice(1, -1).find(p => p.seed === index)!;
+            if (type === "fountain") {
+              const inPool =
+                index === 1 &&
+                (tier === "front" || (tier === "middle" && !layout.grand));
+              expect(stem.footY > item.y + layout.top).toBe(inPool);
+            } else {
+              expect(stem.footY).toBe(item.y + Math.round(layout.top + 2));
+            }
+            for (const offset of [-1, 0, 1]) {
+              const qx = ROOT_X + stem.footX - front.footX + offset;
+              const qy = ROOT_Y + stem.footY - front.footY;
+              expect(
+                materialAt(front.plate, qx, qy),
+                `${type} ${count} ${tier} x=${x} index=${index} offset=${offset}`,
+              ).not.toBe(0);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test("seeded fountain seating scales the lead with the upper bowl and shares ground contact", () => {
+  const item = arrangement(36);
+  const seed = 2,
+    scale = 0.8,
+    growth = 0.75;
+  const { structure } = vesselLayout(
+    undefined,
+    item.constituents.length,
+    scale,
+    seed,
+  );
+  expect(structure?.type).toBe("fountain");
+  const upper = structure!.bowls.at(-1)!;
+  const parts = expandInstances(
+    [{ ...item, traits: { ...item.traits, seed }, scale, growth }],
+    new PlateCache(),
+  );
+  const lead = parts.slice(1, -1).find(p => p.seed === 0)!;
+  expect(lead.footX).toBe(item.x);
+  expect(lead.footY).toBe(
+    item.y + Math.round((upper.y + upper.ry + 2) * scale * growth),
+  );
+  expect(pickInstance(parts, lead.footX, lead.footY)).toBe(parts.at(-1)!);
+  for (const part of parts) {
+    expect([part.groundX, part.groundY]).toEqual([item.x, item.y]);
+    expect(part.baseR).toBeCloseTo(structure!.baseHalf * scale * growth);
+  }
+});
+
+test("stems leave at least 45% of the arch and temple backdrops visible", () => {
+  for (const item of [installation(28, "arch"), installation(36, "trough")]) {
+    const parts = expandInstances([item], new PlateCache());
+    const back = parts[0]!;
+    const stems = parts.slice(1, -1);
+    const { top } = vesselLayout(
+      item.adornment,
+      stems.length,
+      1,
+      item.traits.seed,
+    );
+    let architecture = 0,
+      visible = 0;
+    for (let y = 0; y < ROOT_Y + top; y++) {
+      for (let x = 0; x < TILE_W; x++) {
+        if (!materialAt(back.plate, x, y)) continue;
+        architecture++;
+        if (
+          !pickInstance(stems, back.footX + x - ROOT_X, back.footY + y - ROOT_Y)
+        )
+          visible++;
+      }
+    }
+    expect(architecture).toBeGreaterThan(0);
+    expect(visible / architecture).toBeGreaterThanOrEqual(0.45);
+  }
+});
+
 test("three rows retain each seed once and center the lead in the middle row", () => {
-  const item = arrangement(40);
+  const item = installation(40, "arch");
   const stems = expandInstances([item], new PlateCache()).slice(1, -1);
   expect(stems.map(p => p.seed).sort((a, b) => a - b)).toEqual(
     item.constituents.map(t => t.seed),
@@ -332,8 +465,15 @@ test("three rows retain each seed once and center the lead in the middle row", (
   expect(lead).toBeGreaterThanOrEqual(12);
   expect(lead).toBeLessThan(28);
   expect(stems[lead]?.footX).toBe(120);
-  expect(Math.max(...stems.slice(0, 12).map(p => p.footX))).toBe(148);
-  expect(Math.max(...stems.slice(12, 28).map(p => p.footX))).toBe(156);
+  for (const [row, radius] of [
+    [stems.slice(0, 12), 45],
+    [stems.slice(12, 28), 40],
+    [stems.slice(28), 40],
+  ] satisfies [typeof stems, number][]) {
+    const distances = row.map(p => Math.abs(p.footX - item.x));
+    expect(distances).toEqual(distances.toSorted((a, b) => b - a));
+    expect(distances[0]).toBe(radius);
+  }
 });
 
 test("AI placements are clamped, ordered, and completed without duplicating flowers", () => {
@@ -402,12 +542,18 @@ test("style-only plans shape distinct arrangements without losing stems", () => 
   expect(new Set(shapes).size).toBe(8);
 });
 
-test("installation scrolls and plinth corners pick, and the selection clears the base", () => {
-  const parts = expandInstances([arrangement(40)], new PlateCache()),
+test("installation base edges pick, and the selection clears the base", () => {
+  const item = installation(40, "trough");
+  const parts = expandInstances([item], new PlateCache()),
     vessel = parts.at(-1)!;
   for (const side of [-1, 1]) {
-    expect(pickInstance(parts, 120 + side * 58, 123)).toBe(vessel);
-    expect(pickInstance(parts, 120 + side * 44, 199)).toBe(vessel);
+    expect(
+      pickInstance(
+        parts,
+        item.x + side * Math.floor(vessel.baseR! - 1),
+        item.y - 1,
+      ),
+    ).toBe(vessel);
   }
   const view = { width: 240, height: 230 };
   const marks = (list: typeof parts) =>
@@ -416,7 +562,9 @@ test("installation scrolls and plinth corners pick, and the selection clears the
     );
   const contact = marks([vessel]);
   expect(marks(parts)).toEqual(contact);
-  expect(vessel.baseR).toBeCloseTo(44.72);
+  expect(vessel.baseR).toBe(
+    vesselLayout(item.adornment, 40, 1, item.traits.seed).baseHalf,
+  );
   const xs = contact
     .filter(m => m.color === PALETTE[8])
     .map(m => m.index % view.width);
