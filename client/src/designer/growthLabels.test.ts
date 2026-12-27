@@ -182,7 +182,7 @@ test("drag follows the foot directly; reduced motion flushes waiting rows", () =
   expect(label.dataset.density).toBe("compact");
   expect(label.style.transform).toStartWith("translate3d(625.5px,");
   draw(32, { heldSid: 1, reduced: true });
-  expect(label.style.transform).toBe("translate3d(625.5px, 305.5px, 0)");
+  expect(label.style.transform).toBe("translate3d(625.5px, 302.5px, 0)");
   expect(rows.children.map(row => row.textContent)).toEqual([
     "stem:",
     "  width: 2",

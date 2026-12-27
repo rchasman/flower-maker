@@ -42,6 +42,7 @@ export function buildSpecMap(
 
 type Action = { id: string } & (
   | { type: "start"; input: GrowInput }
+  | { type: "claim"; sid: number }
   | { type: "progress"; answers: readonly Answer[] }
   | { type: "done"; sid: number; name: string; answers: readonly Answer[] }
   | { type: "failed"; error: string }
@@ -73,6 +74,8 @@ export function growthReducer(
   return growths.map(g => {
     if (g.id !== id || g.state !== "growing") return g;
     switch (action.type) {
+      case "claim":
+        return { ...g, sid: action.sid };
       case "progress":
         return { ...g, answers: action.answers };
       case "done":
@@ -192,6 +195,7 @@ export function useFlowerGrowth(options: GrowthOptions) {
     if (!row) return;
     stream.sid = Number(row.id);
     claimed.current.add(stream.sid);
+    dispatch({ type: "claim", id: stream.id, sid: stream.sid });
     // A subscription can arrive after the first answers. Keep their progress.
     if (stream.target < 1) ontogenyRef.current.set(stream.sid, stream.target);
     if (stream.partial) previews.current.set(stream.sid, stream.partial);

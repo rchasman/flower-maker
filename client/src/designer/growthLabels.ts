@@ -23,7 +23,7 @@ interface Frame {
 
 const W = 244;
 const H = 272;
-const COMPACT_H = 56;
+const COMPACT_H = 62;
 const inset = 8;
 type Side = "right" | "left";
 const sides: Side[] = ["right", "left"];

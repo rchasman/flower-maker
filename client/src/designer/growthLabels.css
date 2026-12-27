@@ -32,10 +32,10 @@
     }
   }
   .growth-label[data-density="compact"] {
-    height: 56px;
+    height: 62px;
   }
   .growth-label[data-density="compact"] .growth-label__rows {
-    line-height: 12px;
+    line-height: 14px;
     justify-content: flex-start;
     mask-image: none;
   }
