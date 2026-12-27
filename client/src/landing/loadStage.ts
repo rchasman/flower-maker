@@ -28,3 +28,15 @@ export function signedInLoadStage({
   if (claimPending) return "claiming";
   return null;
 }
+
+export type LandingGate = "connecting" | "entry" | "error";
+
+/** What the opening invitation displays below the headline. */
+export function landingGateState(
+  state: ConnectionState,
+  hasConnection: boolean,
+): LandingGate {
+  if (state === "connected" && hasConnection) return "entry";
+  if (state === "connecting") return "connecting";
+  return "error";
+}

@@ -1,18 +1,12 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { connect, getConnection, onConnectionChange } from "./connection.ts";
 import type { ConnectionState } from "./connection.ts";
-import type {
-  DbConnection,
-  FlowerSession,
-  FlowerSpec,
-  FlowerPartOverride,
-  User,
-  FlowerOrder,
-  ChatMessage,
-} from "./types.ts";
+import type { DbConnection } from "./types.ts";
 
 export function useSpacetimeDB(oidcToken?: string) {
-  const [state, setState] = useState<ConnectionState>("disconnected");
+  const [state, setState] = useState<ConnectionState>(() =>
+    getConnection() ? "connected" : "connecting",
+  );
   const [conn, setConn] = useState<DbConnection | null>(getConnection());
 
   useEffect(() => {
@@ -32,30 +26,28 @@ export function useSpacetimeDB(oidcToken?: string) {
 // Generic hook for subscribing to a SpacetimeDB table.
 // Batches rapid-fire DB events into a single microtask flush
 // and skips setState when row identity hasn't changed.
-function useTable<T>(
-  conn: DbConnection | null,
-  tableName: keyof DbConnection["db"],
-): T[] {
+interface SubscribedTable<T> {
+  iter(): Iterable<T>;
+  onInsert(cb: () => void): void;
+  onUpdate(cb: () => void): void;
+  onDelete(cb: () => void): void;
+  removeOnInsert(cb: () => void): void;
+  removeOnUpdate(cb: () => void): void;
+  removeOnDelete(cb: () => void): void;
+}
+
+function useTable<T>(table: SubscribedTable<T> | undefined): T[] {
   const [rows, setRows] = useState<T[]>([]);
-  const dirtyRef = useRef(false);
-  const tableRef = useRef<{
-    iter(): Iterable<T>;
-    onInsert(cb: (ctx: unknown, row: T) => void): void;
-    onUpdate(cb: (ctx: unknown, old: T, next: T) => void): void;
-    onDelete(cb: (ctx: unknown, row: T) => void): void;
-  } | null>(null);
 
   useEffect(() => {
-    if (!conn) return;
-    const table = conn.db[tableName] as unknown as typeof tableRef.current & {};
-    tableRef.current = table;
-
+    if (!table) return;
+    let active = true;
+    let dirty = false;
     const flush = () => {
-      dirtyRef.current = false;
-      const t = tableRef.current;
-      if (!t) return;
+      dirty = false;
+      if (!active) return;
       setRows(prev => {
-        const next = [...t.iter()];
+        const next = [...table.iter()];
         if (prev.length === next.length && prev.every((r, i) => r === next[i]))
           return prev;
         return next;
@@ -63,8 +55,8 @@ function useTable<T>(
     };
 
     const markDirty = () => {
-      if (!dirtyRef.current) {
-        dirtyRef.current = true;
+      if (!dirty) {
+        dirty = true;
         queueMicrotask(flush);
       }
     };
@@ -77,34 +69,32 @@ function useTable<T>(
     flush();
 
     return () => {
-      tableRef.current = null;
-      dirtyRef.current = false;
+      active = false;
+      table.removeOnInsert(markDirty);
+      table.removeOnUpdate(markDirty);
+      table.removeOnDelete(markDirty);
     };
-  }, [conn, tableName]);
+  }, [table]);
 
   return rows;
 }
 
 export function useFlowerSessions(conn: DbConnection | null) {
-  return useTable<FlowerSession>(conn, "flowerSession");
+  return useTable(conn?.db.flowerSession);
 }
 
 export function useFlowerSpecs(conn: DbConnection | null) {
-  return useTable<FlowerSpec>(conn, "flowerSpec");
+  return useTable(conn?.db.flowerSpec);
 }
 
 export function useUsers(conn: DbConnection | null) {
-  return useTable<User>(conn, "user");
-}
-
-export function useOrders(conn: DbConnection | null) {
-  return useTable<FlowerOrder>(conn, "flowerOrder");
+  return useTable(conn?.db.user);
 }
 
 export function useChatMessages(conn: DbConnection | null) {
-  return useTable<ChatMessage>(conn, "chatMessage");
+  return useTable(conn?.db.chatMessage);
 }
 
 export function usePartOverrides(conn: DbConnection | null) {
-  return useTable<FlowerPartOverride>(conn, "partOverride");
+  return useTable(conn?.db.partOverride);
 }

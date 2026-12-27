@@ -1,6 +1,5 @@
 import { handleGenerate } from "./flower/generate";
 import { handleCombine } from "./flower/combine";
-import { handleOrder } from "./flower/order";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -11,7 +10,6 @@ const corsHeaders = {
 const routes: Record<string, (req: Request) => Promise<Response>> = {
   "/flower/generate": handleGenerate,
   "/flower/combine": handleCombine,
-  "/flower/order": handleOrder,
 };
 
 export default {

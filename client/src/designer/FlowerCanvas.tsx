@@ -45,6 +45,7 @@ import type {
 } from "../spacetime/arrangements.ts";
 import { gardenBed, setCanvasViewport } from "../spacetime/bridge.ts";
 import type { FlowerRenderData } from "../wasm/loop.ts";
+import { createGrowthLabels } from "./growthLabels.ts";
 
 type RenderFlower = FlowerRenderData;
 export interface FlowerCanvasHandle {
@@ -59,6 +60,7 @@ export interface FlowerCanvasHandle {
 }
 export interface FlowerCanvasProps {
   selectedId: number | null;
+  localGrowthSids?: ReadonlySet<number>;
   windSpeed?: number;
   lightMode?: LightMode;
   onFlowerClick?: (sid: number) => void;
@@ -479,6 +481,19 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     });
     frame = { instances, marks, shakeX, shakeY, light, time };
     press.draw(frame);
+    labels.update({
+      plants,
+      targets,
+      specs,
+      now,
+      dt,
+      cssW,
+      cssH,
+      dpr,
+      heldSid: held?.foot.sid,
+      localSids: props().localGrowthSids,
+      reduced: reduced.matches,
+    });
   }
 
   function resize() {
@@ -509,7 +524,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     next.resize(view, ground);
     cache.uploadDirty(next);
     next.draw(frame);
-    stage.replaceChildren(next.canvas);
+    old.canvas.replaceWith(next.canvas);
     press = next;
     old.destroy();
   }
@@ -653,6 +668,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
 
   press.canvas.className = "flower-canvas-el";
   stage.appendChild(press.canvas);
+  const labels = createGrowthLabels(stage);
   resize();
   void upgrade(true);
   const observer = new ResizeObserver(resize);
@@ -669,6 +685,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     else if (
       dirty ||
       plants.size ||
+      labels.size > 0 ||
       effects.length ||
       lightMode !== (props().lightMode ?? "archival") ||
       (lightMode !== "archival" && lightMode !== "backlight")
@@ -690,6 +707,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       stage.removeEventListener("pointerup", up);
       stage.removeEventListener("pointercancel", up);
       stage.removeEventListener("lostpointercapture", up);
+      labels.destroy();
       press.destroy();
     },
   };

@@ -1,5 +1,5 @@
 import { useState, type Ref } from "react";
-import { GrowthTrace } from "../ai/GrowthTrace.tsx";
+import { GrowthStatus } from "../ai/GrowthStatus.tsx";
 import type { Growth, GrowInput } from "../ai/growthTypes.ts";
 import { ModelPicker } from "../settings/ModelPicker.tsx";
 import { TemplatePicker } from "./TemplatePicker.tsx";
@@ -10,7 +10,6 @@ interface GrowPanelProps {
   disabled: boolean;
   growths: readonly Growth[];
   onGrow: (input: GrowInput) => void;
-  onInspect: (sid: number) => void;
   onDismissGrowth: (id: string) => void;
   promptRef: Ref<HTMLTextAreaElement>;
 }
@@ -21,7 +20,6 @@ export function GrowPanel({
   disabled,
   growths,
   onGrow,
-  onInspect,
   onDismissGrowth,
   promptRef,
 }: GrowPanelProps) {
@@ -42,56 +40,57 @@ export function GrowPanel({
     setText("");
   }
   return (
-    <div className="grow-panel">
-      <form
-        className="grow-form"
-        onSubmit={e => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <textarea
-          ref={promptRef}
-          className="field-textarea"
-          aria-label="Describe a flower to grow"
-          placeholder="Describe a flower to grow…"
-          value={text}
-          onChange={e => setText(e.target.value)}
-          onKeyDown={e => {
-            if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing
-            ) {
-              e.preventDefault();
-              submit();
-            }
+    <div className="grow-view">
+      <div className="grow-panel">
+        <form
+          className="grow-form"
+          onSubmit={e => {
+            e.preventDefault();
+            submit();
           }}
-        />
-        <ModelPicker value={model} onChange={onModelChange} />
-        <button
-          type="submit"
-          className="btn btn--primary"
-          disabled={disabled || !prompt}
         >
-          Grow
-        </button>
-      </form>
-      <GrowthTrace
+          <textarea
+            ref={promptRef}
+            className="field-textarea"
+            aria-label="Describe a flower to grow"
+            placeholder="Describe a flower to grow…"
+            value={text}
+            onChange={e => setText(e.target.value)}
+            onKeyDown={e => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <ModelPicker value={model} onChange={onModelChange} />
+          <button
+            type="submit"
+            className="btn btn--primary"
+            disabled={disabled || !prompt}
+          >
+            Grow
+          </button>
+        </form>
+        <section className="designer-section">
+          <h2>Start from a known flower</h2>
+          <TemplatePicker
+            disabled={disabled}
+            growingCounts={growingCounts}
+            onSelect={onGrow}
+          />
+        </section>
+      </div>
+      <GrowthStatus
         growths={growths}
         disabled={disabled}
-        onInspect={onInspect}
         onRetry={onGrow}
         onDismiss={onDismissGrowth}
       />
-      <section className="designer-section">
-        <h2>Start from a known flower</h2>
-        <TemplatePicker
-          disabled={disabled}
-          growingCounts={growingCounts}
-          onSelect={onGrow}
-        />
-      </section>
     </div>
   );
 }

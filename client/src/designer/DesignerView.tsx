@@ -129,6 +129,11 @@ export function DesignerView({
     onSpecMapChange: handleSpecMapChange,
   });
 
+  const localGrowthSids = useMemo(
+    () => new Set(growths.flatMap(g => (g.sid !== null ? [g.sid] : []))),
+    [growths],
+  );
+
   const overridesMap = useMemo(
     () => overridesBySession(partOverrides),
     [partOverrides],
@@ -353,7 +358,6 @@ export function DesignerView({
             disabled={!conn}
             growths={growths}
             onGrow={grow}
-            onInspect={sid => dispatchDrawer({ type: "selectFlower", sid })}
             onDismissGrowth={dismissGrowth}
             promptRef={promptRef}
           />
@@ -456,6 +460,7 @@ export function DesignerView({
         <div ref={stageRef} className="app-view" tabIndex={-1}>
           <FlowerCanvas
             ref={canvasRef}
+            localGrowthSids={localGrowthSids}
             selectedId={drawer.selectedId}
             windSpeed={WIND_SPEEDS[windPreset]}
             onFlowerClick={handleFlowerClick}

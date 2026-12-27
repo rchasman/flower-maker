@@ -64,7 +64,7 @@ export function TemplatePicker({
                   <img src={templateArtUrl(t)} loading="lazy" alt="" />
                   <span>{t.name}</span>
                   {count > 0 && (
-                    <span className="caption">
+                    <span className="template-tile__badge">
                       <span className="growing-dot" />{" "}
                       {count === 1 ? "Growing" : `Growing (${count})`}
                     </span>

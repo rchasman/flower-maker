@@ -90,8 +90,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const identityHex =
     state === "connected" ? identityStr(getMyIdentity()) : null;
 
+  // Read the applied cache synchronously on the first connected render so a
+  // returning named visitor never flashes the name entry before useTable flushes.
+  const syncedUsers =
+    users.length > 0 || !conn ? users : [...conn.db.user.iter()];
+
   const myUser = identityHex
-    ? (users.find(u => identityStr(u.identity) === identityHex) ?? null)
+    ? (syncedUsers.find(u => identityStr(u.identity) === identityHex) ?? null)
     : null;
 
   const claimPending =
