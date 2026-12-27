@@ -434,6 +434,41 @@ ornamentation:
   expect(E[12]! >>> 0).toBe(edited.ambience.bioColor);
 });
 
+test("merging luminous flowers into a bouquet keeps a single emitter instead of stacking", () => {
+  const solar = parsePlantTraits("aura: {kind: Solar}", 40);
+  const plain = parsePlantTraits("name: Plain", 41);
+  const instances = expandInstances(
+    [
+      {
+        id: "merged",
+        x: 160,
+        y: 220,
+        traits: solar,
+        constituents: [
+          solar,
+          { ...solar, seed: 42 },
+          plain,
+          { ...plain, seed: 43 },
+        ],
+      },
+    ],
+    new PlateCache(),
+  );
+  const stems = instances.filter(p => p.part === "rear" || p.part === "front");
+  expect(stems.filter(p => p.ambience?.aura === "Solar")).toHaveLength(2);
+  const solo = packEmitters(
+    expandInstances(
+      [{ id: "solo", x: 160, y: 220, traits: solar }],
+      new PlateCache(),
+    ),
+    1,
+  ).words;
+  const merged = packEmitters(instances, 1).words;
+  expect(merged[0]).toBe(1);
+  expect(merged[7]).toBe(solo[7]);
+  expect(merged[13]).toBe(solo[13]);
+});
+
 function bouquet(growth = 1, glowing = false) {
   const constituents = Array.from({ length: 13 }, (_, i) => ({
     ...traits,

@@ -1,5 +1,4 @@
 import { BED_TOP } from "../canvas/garden.ts";
-import type { GardenAmbience } from "../sound/ambienceTypes.ts";
 import { crownOf } from "./crown.ts";
 import { oklch, PALETTE, unpackRgb } from "./inks.ts";
 import type { Instance } from "./placement.ts";
@@ -447,24 +446,5 @@ export class GardenEcology {
     }
     this.frame = frame;
     return frame;
-  }
-  ambience(windSpeed: number): GardenAmbience {
-    const count = (species: Species) =>
-      this.frame.filter(
-        c =>
-          c.species === species &&
-          c.x >= 0 &&
-          c.x < this.width &&
-          c.y >= 0 &&
-          c.y < this.height,
-      ).length;
-    return {
-      wind: Number.isFinite(windSpeed) ? clamp(windSpeed / 1.5) : 0,
-      birds: count("songbird") / 3,
-      frogs: count("frog") / 2,
-      bees: count("bee") / 4,
-      blooms: clamp(this.census.stems / 10),
-      ember: this.census.ember,
-    };
   }
 }

@@ -110,7 +110,17 @@ export function packEmitters(
     });
   }
   if (!candidates.length) return NO_EMITTERS;
-  const chosen = candidates
+  const byPlacement = new Map<string, Candidate>();
+  for (const candidate of candidates) {
+    const prev = byPlacement.get(candidate.p.id);
+    if (
+      !prev ||
+      candidate.score > prev.score ||
+      (candidate.score === prev.score && candidate.p.seed < prev.p.seed)
+    )
+      byPlacement.set(candidate.p.id, candidate);
+  }
+  const chosen = [...byPlacement.values()]
     .sort((a, b) => b.score - a.score || a.p.seed - b.p.seed)
     .slice(0, MAX_EMITTERS)
     .sort((a, b) => a.index - b.index);

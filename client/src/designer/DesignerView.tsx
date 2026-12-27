@@ -17,8 +17,6 @@ import {
 import { useSession } from "../session/SessionProvider.tsx";
 import { DEFAULT_MODEL } from "../settings/ModelPicker.tsx";
 import { ChatPanel } from "../social/ChatPanel.tsx";
-import type { GardenAmbience } from "../sound/ambienceTypes.ts";
-import { createGardenAudio } from "../sound/gardenAudio.ts";
 import {
   inheritedMeta,
   overridesBySession,
@@ -87,27 +85,6 @@ export function DesignerView({
   );
   const [model, setModel] = useState(DEFAULT_MODEL);
   const [windPreset, setWindPreset] = useState<WindPreset>(loadWindPreset);
-
-  const [soundEnabled, setSoundEnabled] = useState(false);
-  const audioRef = useRef<ReturnType<typeof createGardenAudio> | null>(null);
-  useEffect(() => {
-    const audio = createGardenAudio();
-    audioRef.current = audio;
-    setSoundEnabled(audio.isEnabled());
-    return () => {
-      audioRef.current = null;
-      audio.destroy();
-    };
-  }, []);
-
-  const handleToggleSound = useCallback(() => {
-    void audioRef.current?.setEnabled(!soundEnabled, setSoundEnabled);
-    setSoundEnabled(audioRef.current?.isEnabled() ?? false);
-  }, [soundEnabled]);
-
-  const handleAmbience = useCallback((ambience: GardenAmbience) => {
-    audioRef.current?.update(ambience);
-  }, []);
 
   const simRef = useRef<GardenSim | null>(null);
   const canvasRef = useRef<FlowerCanvasHandle>(null);
@@ -346,7 +323,7 @@ export function DesignerView({
     }
   }, []);
 
-  // Keyboard shortcuts: Escape cascades; G opens Grow; M toggles sound; Delete/Backspace works only on stage or body
+  // Keyboard shortcuts: Escape cascades; G opens Grow; Delete/Backspace works only on stage or body
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -354,17 +331,6 @@ export function DesignerView({
         return;
       }
       if (isEditableElement(e.target)) return;
-      if (
-        (e.key === "m" || e.key === "M") &&
-        !e.repeat &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey
-      ) {
-        e.preventDefault();
-        handleToggleSound();
-        return;
-      }
       if (
         (e.key === "g" || e.key === "G") &&
         !e.metaKey &&
@@ -387,7 +353,7 @@ export function DesignerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawer.selectedId, handleDelete, handleToggleSound, openGrowAndFocus]);
+  }, [drawer.selectedId, handleDelete, openGrowAndFocus]);
 
   const selectedSession = useMemo(
     () =>
@@ -515,7 +481,6 @@ export function DesignerView({
             localGrowthSids={localGrowthSids}
             selectedId={drawer.selectedId}
             windSpeed={WIND_SPEEDS[windPreset]}
-            onAmbience={handleAmbience}
             onFlowerClick={handleFlowerClick}
             onBackgroundClick={handleBackgroundClick}
             onFlowerDrag={handleFlowerDrag}
@@ -528,8 +493,6 @@ export function DesignerView({
       drawer={drawerNode}
       field={
         <FieldBar
-          soundEnabled={soundEnabled}
-          onToggleSound={handleToggleSound}
           windPreset={windPreset}
           onWindChange={handleWindChange}
           stemCount={stemCount}
