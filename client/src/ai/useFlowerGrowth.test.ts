@@ -375,6 +375,13 @@ test("a delayed session publishes the shoot before sending the first spec to WAS
     expect(first.saved).toEqual(["name: Shoot"]);
   }, false));
 
+test("claiming a session publishes its sid on the growing entry immediately", () =>
+  withStream(async ({ current }) => {
+    expect(current().growths).toHaveLength(1);
+    expect(current().growths[0]?.state).toBe("growing");
+    expect(current().growths[0]?.sid).toBe(7);
+  }));
+
 test("the final snapshot removes the growth mask before the response closes", () =>
   withStream(async ({ send, current }) => {
     await send(
