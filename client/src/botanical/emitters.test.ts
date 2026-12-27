@@ -17,7 +17,6 @@ import {
   plantCasts,
   PLANT_KEY,
 } from "./emitters.ts";
-import { noiseByte } from "./noise.ts";
 import { PALETTE } from "./inks.ts";
 import { getKernels } from "./kernels.ts";
 import { LIGHT_MODES, mixInk, packLightUniform } from "./lighting.ts";
@@ -69,11 +68,11 @@ function center(visibility: Uint32Array) {
   return total / count;
 }
 
-test("no emitters preserve the original pixels in all six modes", () => {
+test("archival casts without emitters match the six lighting reference frames", () => {
   expect(plantCasts(0, "receiver", 192, 225)).toEqual([0x008e96b8, 0, 0, 0]);
-  // CRC32 of the pre-ABI-4 reference frames, in LIGHT_MODES order.
+  // CRC32 of the ABI 6 reference frames, in LIGHT_MODES order.
   const checksums = [
-    1868479799, 871189902, 1609496001, 1494089879, 1186378161, 2905491847,
+    2089141419, 540423186, 1391338660, 3036681434, 4130692359, 446911737,
   ];
   for (const [i, mode] of LIGHT_MODES.entries()) {
     const pixels = new Uint32Array(ground.length);
@@ -91,6 +90,25 @@ test("no emitters preserve the original pixels in all six modes", () => {
     });
     expect(Bun.hash.crc32(pixels), mode).toBe(checksums[i]!);
   }
+});
+
+test("key zero preserves the ABI 5 Solar and Rainbow ground bytes", () => {
+  const receiver = flower("", 245);
+  const E = packEmitters([receiver, flower("Solar"), flower("Rainbow")], 0);
+  const baseline = render([], E).pixels;
+  expect(Bun.hash.crc32(baseline)).toBe(1279659652);
+  const { pixels, visibility } = render([receiver], E);
+  expect(visibility.includes(0)).toBeTrue();
+  expect(visibility.includes(0x200 * 6)).toBeTrue();
+  expect(visibility.includes(0x201 * 6)).toBeTrue();
+  expect(
+    pixels.every((c, i) => visibility[i] !== 0 || c === baseline[i]),
+  ).toBeTrue();
+});
+
+test("all eighteen shadow bits fit below the first plant", () => {
+  expect(0x3ffff).toBeLessThan(PLANT_KEY);
+  expect(PLANT_KEY).toBe(0x40000);
 });
 
 test("far Solar casts beyond its local light pool and grows continuously", () => {
@@ -184,10 +202,10 @@ test("selection glow cannot project, and the archival shadow still darkens soil 
   expect(packEmitters([p], 4)).toBe(NO_EMITTERS);
   const { pixels, visibility } = render([p, p]);
   expect(visibility.includes(PLANT_KEY + 1)).toBeTrue();
-  expect(visibility.includes(1)).toBeTrue();
+  expect(visibility.includes(0x201)).toBeTrue();
   expect(
     pixels.every(
-      (c, i) => visibility[i] !== 1 || c === mixInk(soil, PALETTE[6]!, 168),
+      (c, i) => visibility[i] !== 0x201 || c === mixInk(soil, PALETTE[6]!, 112),
     ),
   ).toBeTrue();
 });
@@ -230,30 +248,61 @@ test("second and third casts fade to zero at a swap without changing the dominan
 test("Rainbow can light soil shadowed by Solar without leaking Solar through it", () => {
   const instances = [flower("Solar", 122), flower("Rainbow", 250), flower()];
   const { visibility, pixels } = render(instances);
-  const dark = mixInk(soil, PALETTE[6]!, 168);
-  expect(pixels.some((c, i) => visibility[i] === 2 && c !== dark)).toBeTrue();
-  expect(emitGround(dark, 192, 225, 6, packEmitters(instances, 0).words)).toBe(
-    dark,
-  );
+  const dark = mixInk(soil, PALETTE[6]!, 112);
+  expect(
+    pixels.some((c, i) => visibility[i] === 0x201 << 1 && c !== dark),
+  ).toBeTrue();
+  expect(
+    emitGround(dark, 192, 225, 0x201 * 6, packEmitters(instances, 0).words),
+  ).toBe(dark);
 });
-test("Rainbow cycles through exactly five spectral inks and prismatic edges focus their light", () => {
-  const E = packEmitters([flower("Rainbow")], 0).words;
+test("Rainbow cycles through exactly five spectral inks", () => {
+  const rainbow = packEmitters([flower("Rainbow")], 0);
+  const E = rainbow.words;
   const inks = new Set<number>();
   for (let dx = -160; dx <= 160; dx++)
     inks.add(emitInk(E, 8, dx, 1 + Math.abs(dx - 60), 150, 0));
   for (let dy = -160; dy <= 160; dy++) inks.add(emitInk(E, 8, 10, dy, 150, 0));
   expect(inks).toEqual(new Set(PRISM_INKS));
-  const instances = [flower("Prismatic", 110), flower()],
-    { visibility, pixels } = render(instances);
-  const prism = packEmitters(instances, 2.1).words;
   expect(
-    pixels.some(
-      (c, i) =>
-        visibility[i] === 512 &&
-        c !== emitGround(soil, i % 384, Math.floor(i / 384), 0, prism) &&
-        c !== soil,
-    ),
-  ).toBeTrue();
+    plantCasts(1, "receiver", 260, 225, undefined, rainbow)[1]! >>> 24,
+  ).toBe(1);
+});
+test("a brighter spectral ink dims monotonically from open soil to penumbra to umbra", () => {
+  const E = packEmitters([flower("Rainbow")], 0).words;
+  const luma = (c: number) =>
+    (54 * (c & 255) + 183 * ((c >> 8) & 255) + 19 * ((c >> 16) & 255)) / 256;
+  for (let x = 0; x < view.width; x++) {
+    const light = (key: number) => luma(emitGround(soil, x, 225, key, E));
+    const lit = light(0),
+      half = light(0x400),
+      full = light(0x402);
+    expect(full).toBeLessThanOrEqual(half + 1);
+    expect(half).toBeLessThanOrEqual(lit + 1);
+    if (x === 192) {
+      expect(half).toBeGreaterThan(full);
+      expect(lit).toBeGreaterThan(half);
+    }
+  }
+});
+test("blocked Solar still spends its budget before Rainbow", () => {
+  const E = packEmitters([flower("Solar"), flower("Rainbow")], 0).words;
+  // Isolate Rainbow in the red channel. Solar spends budget but mixes black into black.
+  E[12] = 0xff000000;
+  E.fill(0xff0000ff, 2, 7);
+  const red = (key: number) => emitGround(0xff000000, 193, 225, key, E) & 255;
+  const lit = red(0);
+  expect(lit).toBeGreaterThan(0);
+  expect(red(0x402)).toBe(lit);
+  E[13] = 0;
+  expect(red(0)).toBeGreaterThan(lit);
+});
+test("Void sink weight ignores both pooled and individual shadow levels", () => {
+  const E = packEmitters([flower("Void")], 0).words;
+  const shade = (key: number) => emitGround(soil, 192, 225, key, E);
+  expect(shade(0)).not.toBe(soil);
+  for (const key of [0x200, 0x201, 0x400, 0x402])
+    expect(shade(key)).toBe(shade(0));
 });
 test("projected light changes the plant but preserves every archival outline", () => {
   const instances = [flower("Solar", 102), flower()];
@@ -280,7 +329,7 @@ test("moving a source refreshes unoccluded soil and the receiver's shadow", () =
     ),
   ).toBeTrue();
   expect(
-    a.visibility.some((v, i) => v === 2 && b.visibility[i] === 0),
+    a.visibility.some((v, i) => v === 0x201 << 1 && b.visibility[i] === 0),
   ).toBeTrue();
 });
 test("all aura modes match the Blood compositor byte for byte", () => {
@@ -513,7 +562,7 @@ function shadowPixels(instances: Instance[], source?: Instance) {
   visibility.forEach((key, i) => {
     if (key && key < PLANT_KEY) points.push(i);
   });
-  return points;
+  return { points, visibility };
 }
 
 test("opaque strips project from shaken ground with signed shear, root sway and clamped lift", () => {
@@ -524,22 +573,29 @@ test("opaque strips project from shaken ground with signed shear, root sway and 
     [strip(3, 1), 195, 223, undefined],
     [strip(0), 195, 211, source],
   ] satisfies [Instance, number, number, Instance | undefined][]) {
-    const points = shadowPixels([p], light);
-    expect(points.length).toBeGreaterThan(8);
-    const expected = Array.from({ length: 32 }, (_, i) => x + i)
-      .filter(px => noiseByte(px, y, 0x54ad) < (light ? 190 : 142))
-      .map(px => y * view.width + px);
+    const { points, visibility } = shadowPixels([p], light);
+    const expected = Array.from(
+      { length: 32 },
+      (_, i) => y * view.width + x + i,
+    );
     expect(points).toEqual(expected);
+    const half = light ? 0x400 : 0x200;
+    expect(points.every(i => visibility[i]! & half)).toBeTrue();
+    if (p.footY + p.plate.bounds.minY - ROOT_Y >= p.groundY)
+      expect(points.every(i => visibility[i] === 0x201)).toBeTrue();
   }
 });
 
 test("13 fully opaque stems with different seeds preserve one screen-space shadow mask", () => {
   const p = strip(0);
   const one = shadowPixels([p]);
-  expect(one.length).toBeGreaterThan(8);
-  expect(one.length).toBeLessThan(32);
-  expect(Math.floor(one[0]! / view.width)).toBe(231);
+  expect(one.points).toHaveLength(32);
+  expect(Math.floor(one.points[0]! / view.width)).toBe(231);
+  const many = shadowPixels(
+    Array.from({ length: 13 }, (_, seed) => ({ ...p, seed })),
+  );
+  expect(many.points).toEqual(one.points);
   expect(
-    shadowPixels(Array.from({ length: 13 }, (_, seed) => ({ ...p, seed }))),
-  ).toEqual(one);
+    one.points.every(i => many.visibility[i] === one.visibility[i]),
+  ).toBeTrue();
 });

@@ -20,7 +20,7 @@ struct Light {
 @group(0) @binding(10) var<storage, read> fields: array<u32>;
 
 @group(0) @binding(11) var<uniform> emitters: array<vec4i, 18>;
-const PLANT_KEY = 131072u;
+const PLANT_KEY = 262144u;
 const PLANT_WORDS = 20;
 fn ew(k: i32) -> i32 { return emitters[k >> 2u][k & 3]; }
 fn plantAt(index: u32) -> Plant {
@@ -44,8 +44,7 @@ fn materialAt(p: Plant, q: vec2i) -> u32 {
     if any(q < vec2i(0)) || any(q >= vec2i(160,192)) { return 0u; }
     return plates[30720u*p.tile + u32(q.y)*160u + u32(q.x)];
 }
-fn opaque(plant: Plant, offset: vec2i) -> bool {
-    let q = texelAt(plant,offset);
+fn opaque(plant: Plant, q: vec2i) -> bool {
     return materialAt(plant,q) != 0u && grainAt(q,plant.seed) < (plant.thresholds & 65535);
 }
 @compute @workgroup_size(8,8)
@@ -58,20 +57,23 @@ fn splatShadow(@builtin(global_invocation_id) id: vec3u) {
     let word = plants[i32(plantIdx)*PLANT_WORDS+15+i32(castSlot)];
     let density = (word >> 16u) & 255;
     if density == 0 { return; }
+    let strength = min(256,2*density);
     let shear = vec2i((word & 255)-128,((word >> 8u) & 255)-128);
     // Invocation rows start at the bounding box, not the foot.
     let local = plant.origin + offset;
     let up = max(0, plant.groundY - plant.foot.y - local.y);
+    let soft = min(64,up);
     let pixel = vec2i(plant.foot.x + local.x + sway(plant, offset.y), plant.groundY) + (up * shear) / 100;
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
     if pixel.y < i32(view.y)*34/100 { return; }
-    if grainAt(pixel,0x54adu) < density && opaque(plant,offset) {
-        var bit = u32((word >> 24u) & 15);
-        if (word >> 28u) != 0 {
-            let q = texelAt(plant,offset);
-            if (fields[30720u*plant.tile + u32(q.y)*160u + u32(q.x)] >> 28u) >= 8u { bit += 8u; }
-        }
-        atomicOr(&visibility[u32(pixel.y)*view.x+u32(pixel.x)],1u << bit);
+    let q = texelAt(plant,offset);
+    if !opaque(plant,q) { return; }
+    let edge = i32(fields[30720u*plant.tile + u32(q.y)*160u + u32(q.x)] >> 28u);
+    let s = strength - ((strength*edge*soft) >> 11u);
+    let level = (2*s + grainAt(pixel,0x54adu)) >> 8u;
+    if level != 0 {
+        let bit = u32((word >> 24u) & 15);
+        atomicOr(&visibility[u32(pixel.y)*view.x+u32(pixel.x)],select(0x200u,0x201u,level==2) << bit);
     }
 }
 @compute @workgroup_size(8,8)
@@ -81,7 +83,7 @@ fn splat(@builtin(global_invocation_id) id: vec3u) {
     if any(offset >= plant.size) { return; }
     let pixel = plant.foot + plant.origin + offset + vec2i(sway(plant,offset.y),0);
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
-    if !opaque(plant,offset) { return; }
+    if !opaque(plant,texelAt(plant,offset)) { return; }
     atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)], id.z+PLANT_KEY);
 }
 
@@ -178,32 +180,30 @@ fn emitInk(k: i32, dx: i32, dy: i32, f: i32, grain: i32) -> u32 {
     let phase = (turnAt(dx,dy)+((256-f) >> 1u)+ew(1)+(grain >> 3u)) & 255;
     return u32(ew(2+((phase*5) >> 8u)));
 }
+fn castLevel(key: u32, bit: u32) -> i32 {
+    return i32(((key >> bit) & 1u) + ((key >> (bit + 9u)) & 1u));
+}
 fn emitGround(base: u32, pixel: vec2i, key: u32) -> u32 {
     var budget = 144;
+    let pool = 4 - castLevel(key,0u);
     var c = base;
     for (var i=0; i<ew(0) && budget>0; i++) {
-        if ((key >> u32(1+i)) & 1u) != 0u { continue; }
         let k = 8+i*8;
         let dx = pixel.x-ew(k+2);
         let dz = 2*(pixel.y-ew(k+3));
         let d2 = dx*dx+dz*dz;
-        let fringe = (key >> u32(9+i)) & 1u;
         let f = falloff(d2,ew(k+6),ew(k+7));
-        if f == 0 && fringe == 0u { continue; }
+        if f == 0 { continue; }
         let mode = (ew(k+5) >> 8u) & 3;
         let grain = grainAt(pixel,u32(i*0x0b11));
         var lum = (f*(ew(k+5) & 255)) >> 8u;
         if mode == 1 { lum = (lum*(256-8*abs((turnAt(dx,dz) & 31)-16))) >> 8u; }
-        if (key & 1u) != 0u { lum >>= 1u; }
-        if fringe != 0u {
-            let steady = (ew(k+5) >> 16u) & 255;
-            lum = min(255,max(lum*2,(reach(d2,ew(k+6))*steady) >> 7u));
-        }
-        let w = min(budget,(lum*select(88,144,grain<lum)) >> 8u);
+        let full = min(budget,(lum*select(88,144,grain<lum)) >> 8u);
+        budget -= full;
+        let w = select((full*pool*(2-castLevel(key,u32(i+1)))) >> 3u,full,mode==3);
         if w == 0 { continue; }
         let tint = select(emitInk(k,dx,dz,f,grain),0xff040404u,mode==3);
         c = mixInk(c,tint,w);
-        budget -= w;
     }
     return c;
 }
@@ -318,14 +318,17 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     if key >= PLANT_KEY {
         color = plantInk(plantAt(key-PLANT_KEY),vec2i(id.xy));
     } else {
-        if (key & 511u) != 0u { color = mixInk(color,0xff040404u,168); }
+        var cover = 0;
+        if (key & 511u) != 0u { cover = 2; }
+        else if key != 0u { cover = 1; }
+        if cover != 0 { color = mixInk(color,0xff040404u,56*cover); }
         if light.mode >= 2 { color = groundLight(color,i32(id.x),i32(id.y)); }
         let horizon = view.y*34u/100u;
         if id.y >= horizon && ew(0) > 0 {
             let ambient = (ew(7) >> 24u) & 255;
             if ambient != 0 {
                 let w = (ambient*min(16,i32(id.y-horizon))) >> 4u;
-                color = mixInk(color,u32(ew(7)),select(w,w >> 2u,(key & 511u) != 0u));
+                color = mixInk(color,u32(ew(7)),(w*(4-cover)) >> 2u);
             }
             color = emitGround(color,vec2i(id.xy),key);
         }

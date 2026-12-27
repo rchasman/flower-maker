@@ -530,9 +530,10 @@ function splatShadow(
     const shX = (word & 255) - 128,
       shY = ((word >> 8) & 255) - 128,
       bit = (word >> 24) & 15,
-      spectral = word >> 28;
+      strength = Math.min(256, 2 * density);
     for (let v = top; v < bottom; v++) {
       const up = Math.max(0, lift - v);
+      const soft = Math.min(64, up);
       const y = groundY + Math.trunc((up * shY) / 100);
       if (y < horizon || y >= height) continue;
       const x0 =
@@ -543,14 +544,15 @@ function splatShadow(
       for (let u = Math.max(left, -x0); u < Math.min(right, width - x0); u++) {
         const x = x0 + u,
           index = y * width + x;
-        if (noiseByte(x, y, 0x54ad) >= density) continue;
         const qx = ROOT_X + Math.floor(u / growth + 0.5);
         const q = qy * TILE_W + qx;
-        if (words[q] && noiseByte(qx, qy, seed) < alpha) {
+        if (!words[q] || noiseByte(qx, qy, seed) >= alpha) continue;
+        const edge = fields[q]! >>> 28;
+        const s = strength - ((strength * edge * soft) >> 11);
+        const level = (2 * s + noiseByte(x, y, 0x54ad)) >> 8;
+        if (level)
           visibility[index] =
-            visibility[index]! |
-            (1 << (bit + (spectral && fields[q]! >>> 28 >= 8 ? 8 : 0)));
-        }
+            visibility[index]! | ((level === 2 ? 0x201 : 0x200) << bit);
       }
     }
   }
@@ -650,14 +652,17 @@ export function composeReference(
       const index = y * width + x,
         key = visibility[index]!;
       if (key >= PLANT_KEY) continue;
+      let cover = 0;
+      if (key & 0x1ff) cover = 2;
+      else if (key) cover = 1;
       let c = ground[index]!;
-      if (key & 0x1ff) c = mixInk(c, PALETTE[6]!, 168);
+      if (cover) c = mixInk(c, PALETTE[6]!, 56 * cover);
       if (light[0]! >= 2) c = groundLight(c, x, y, light);
       if (y >= horizon && E[0]!) {
         const ambient = (E[7]! >>> 24) & 255;
         if (ambient) {
           const w = (ambient * Math.min(16, y - horizon)) >> 4;
-          c = mixInk(c, E[7]! >>> 0, key & 0x1ff ? w >> 2 : w);
+          c = mixInk(c, E[7]! >>> 0, (w * (4 - cover)) >> 2);
         }
         c = emitGround(c, x, y, key, E);
       }

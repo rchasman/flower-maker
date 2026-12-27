@@ -4,7 +4,11 @@ import { noiseByte } from "./noise.ts";
 import { clamp } from "./raster.ts";
 export const MAX_EMITTERS = 8;
 export const EMITTER_WORDS = 8 + MAX_EMITTERS * 8;
-export const PLANT_KEY = 1 << 17;
+// Low nine bits mark full coverage, the next nine mark at least half.
+export const PLANT_KEY = 1 << 18;
+export function castLevel(key: number, bit: number) {
+  return ((key >> bit) & 1) + ((key >> (bit + 9)) & 1);
+}
 export interface EmitterSet {
   words: Int32Array;
   owners: Int32Array;
@@ -52,35 +56,29 @@ export function emitGround(
   E: Int32Array,
 ) {
   let budget = 144;
+  const pool = 4 - castLevel(key, 0);
   for (let i = 0; i < E[0]! && budget; i++) {
-    if ((key >> (1 + i)) & 1) continue;
     const k = 8 + i * 8,
       dx = x - E[k + 2]!,
       dz = 2 * (y - E[k + 3]!);
-    const d2 = dx * dx + dz * dz,
-      fringe = (key >> (9 + i)) & 1;
-    const f = falloff(d2, E[k + 6]!, E[k + 7]!);
-    if (!f && !fringe) continue;
+    const f = falloff(dx * dx + dz * dz, E[k + 6]!, E[k + 7]!);
+    if (!f) continue;
     const params = E[k + 5]!,
       mode = (params >> 8) & 3,
       grain = noiseByte(x, y, i * 0x0b11);
     let lum = (f * (params & 255)) >> 8;
     if (mode === RAYED)
       lum = (lum * (256 - 8 * Math.abs((turnAt(dx, dz) & 31) - 16))) >> 8;
-    if (key & 1) lum >>= 1;
-    if (fringe)
-      lum = Math.min(
-        255,
-        Math.max(lum * 2, (reach(d2, E[k + 6]!) * ((params >> 16) & 255)) >> 7),
+    const full = Math.min(budget, (lum * (grain < lum ? 144 : 88)) >> 8);
+    budget -= full; // Blocked light still spends its budget.
+    const w =
+      mode === SINK ? full : (full * pool * (2 - castLevel(key, i + 1))) >> 3;
+    if (w)
+      c = mixInk(
+        c,
+        mode === SINK ? PALETTE[6]! : emitInk(E, k, dx, dz, f, grain),
+        w,
       );
-    const w = Math.min(budget, (lum * (grain < lum ? 144 : 88)) >> 8);
-    if (!w) continue;
-    c = mixInk(
-      c,
-      mode === SINK ? PALETTE[6]! : emitInk(E, k, dx, dz, f, grain),
-      w,
-    );
-    budget -= w;
   }
   return c;
 }
@@ -184,19 +182,12 @@ export function emitPlant(
       0
     : 0;
 }
-function packed(
-  x: number,
-  y: number,
-  density: number,
-  bit = 0,
-  spectral = false,
-) {
+function packed(x: number, y: number, density: number, bit = 0) {
   return (
     ((x + 128) & 255) |
     (((y + 128) & 255) << 8) |
     ((density & 255) << 16) |
-    ((bit & 15) << 24) |
-    (spectral ? 1 << 28 : 0)
+    ((bit & 15) << 24)
   );
 }
 // Receiver bytes: owner bit, active sources, then long-range sources.
@@ -293,8 +284,7 @@ export function plantCasts(
   }
   function cast(i: number, w: number) {
     if (i < 0) return 0;
-    const mode = (E[8 + i * 8 + 5]! >> 8) & 3;
-    return packed(vx[i]!, vy[i]!, share(w), i + 1, mode === SPECTRAL);
+    return packed(vx[i]!, vy[i]!, share(w), i + 1);
   }
   let d0 = share(rest);
   d0 -= (d0 * fill) >> 8;

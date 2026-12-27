@@ -205,7 +205,8 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     vis = new Uint32Array(count);
   const palette = new Set([
     ...SOIL_INKS,
-    mixInk(PALETTE[0]!, PALETTE[6]!, 168),
+    mixInk(PALETTE[0]!, PALETTE[6]!, 56),
+    mixInk(PALETTE[0]!, PALETTE[6]!, 112),
     ...cache.plates.flatMap(p => Array.from(p.ramps)),
     ...marks.map(m => m.color),
   ]);

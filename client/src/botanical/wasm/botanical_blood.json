@@ -1,5 +1,5 @@
 {
-  "sourceSha256": "cda4fea6a8cfdd808c2e6d57de58ea422dd0f188d19d68c20a942e0e8e7610a2",
-  "wasmSha256": "b8f5bc0325d098c1711ab33c2775cb3e443195aae04431a13c730da2d5b70325",
+  "sourceSha256": "879c81f14a32ea9c216ff3aa6a2bd517adde5f851869736bef577f95108aa0ce",
+  "wasmSha256": "160d7c1909b4795bdf330a99ed485cf12959ddf70f3853572b7c274e3c33c49b",
   "bloodVersion": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)"
 }

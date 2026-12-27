@@ -47,7 +47,7 @@ priv fn press_grain(noise: [u8], x: i32, y: i32, seed: i32) -> i32 {
     noise[index.to_u64()].to_i32()
 }
 
-priv const PLANT_KEY: u32 = 131072
+priv const PLANT_KEY: u32 = 262144
 
 // All three passes return the number of destination writes.
 @overflow(wrap)
@@ -64,9 +64,10 @@ pub fn compose_shadow(draw: [i32], instance: u32, words: [u32], fields: [u32], n
         let shear_x = (word & 255) - 128
         let shear_y = ((word >> 8) & 255) - 128
         let bit = (word >> 24) & 15
-        let spectral = (word >> 28) != 0
+        let strength = std.num.min(256i32, 2 * density)
         for row in 0..p.rows {
             let up = std.num.max(0, p.ground_y - p.foot_y - p.top - row)
+            let soft = std.num.min(64i32, up)
             let y = p.ground_y + up * shear_y / 100
             if y < horizon || y >= height.to_i32() { continue }
             let span = press_row(draw, p, row, up * shear_x / 100, width)
@@ -74,14 +75,16 @@ pub fn compose_shadow(draw: [i32], instance: u32, words: [u32], fields: [u32], n
             for col in span.first..span.end {
                 let x = span.x0 + col
                 let k = (y.to_u32() * width + x.to_u32()).to_u64()
-                if press_grain(noise, x, y, 0x54ad) >= density { continue }
                 let qx = draw[p.lookup + col.to_u64()]
                 if qx < 0 || qx >= PRESS_TILE_W { continue }
                 let q = (span.qy * PRESS_TILE_W + qx).to_u64()
-                if words[q] == 0 { continue }
-                if press_grain(noise, qx, span.qy, p.seed) < p.alpha {
-                    let shift = if spectral && (fields[q] >> 28) >= 8 { bit + 8 } else { bit }
-                    visibility[k] = visibility[k] | (1u32 << shift.to_u32())
+                if words[q] == 0 || press_grain(noise, qx, span.qy, p.seed) >= p.alpha { continue }
+                let edge = (fields[q] >> 28).to_i32()
+                let s = strength - ((strength * edge * soft) >> 11)
+                let level = (2 * s + press_grain(noise, x, y, 0x54ad)) >> 8
+                if level != 0 {
+                    let mask = if level == 2 { 0x201u32 } else { 0x200 }
+                    visibility[k] = visibility[k] | (mask << bit.to_u32())
                     writes = writes + 1
                 }
             }
@@ -147,34 +150,34 @@ priv fn emit_ink(e: [i32], k: u64, dx: i32, dy: i32, f: i32, grain: i32) -> u32 
 }
 
 @overflow(wrap)
+priv fn cast_level(key: u32, bit: u32) -> i32 {
+    (((key >> bit) & 1) + ((key >> (bit + 9)) & 1)).to_i32()
+}
+
+@overflow(wrap)
 priv fn emit_ground(base: u32, x: i32, y: i32, key: u32, e: [i32], noise: [u8], palette: [u32]) -> u32 {
     let budget = 144i32
+    let pool = 4 - cast_level(key, 0)
     let c = base
     for i in 0..e[0] {
         if budget == 0 { break }
-        if ((key >> (1 + i).to_u32()) & 1) != 0 { continue }
         let k = 8 + i.to_u64() * 8
         let dx = x - e[k + 2]
         let dz = 2 * (y - e[k + 3])
         let d2 = dx * dx + dz * dz
-        let fringe = (key >> (9 + i).to_u32()) & 1
         let f = falloff(d2, e[k + 6], e[k + 7])
-        if f == 0 && fringe == 0 { continue }
+        if f == 0 { continue }
         let mode = (e[k + 5] >> 8) & 3
         let grain = press_grain(noise, x, y, i * 0x0b11)
         let lum = (f * (e[k + 5] & 255)) >> 8
         if mode == 1 { lum = (lum * (256 - 8 * ((turn_at(dx, dz) & 31) - 16).abs())) >> 8 }
-        if (key & 1) != 0 { lum = lum >> 1 }
-        if fringe != 0 {
-            let steady = (e[k + 5] >> 16) & 255
-            lum = std.num.min(255i32, std.num.max(lum * 2, (reach(d2, e[k + 6]) * steady) >> 7))
-        }
         let factor = if grain < lum { 144i32 } else { 88 }
-        let w = std.num.min(budget, (lum * factor) >> 8)
+        let full = std.num.min(budget, (lum * factor) >> 8)
+        budget = budget - full
+        let w = if mode == 3 { full } else { (full * pool * (2 - cast_level(key, (i + 1).to_u32()))) >> 3 }
         if w == 0 { continue }
         let tint = if mode == 3 { palette[6] } else { emit_ink(e, k, dx, dz, f, grain) }
         c = mix_ink(c, tint, w.to_u32())
-        budget = budget - w
     }
     c
 }
@@ -329,8 +332,11 @@ pub fn compose_ground_stamp(ground: [u32], noise: [u8], light: [i32], palette: [
             let k = (y * width + x).to_u64()
             let key = visibility[k]
             if key >= PLANT_KEY { continue }
+            let cover = 0u32
+            if (key & 511) != 0 { cover = 2 }
+            else if key != 0 { cover = 1 }
             let c = ground[k]
-            if (key & 511) != 0 { c = mix_ink(c, palette[6], 168) }
+            if cover != 0 { c = mix_ink(c, palette[6], 56 * cover) }
             if light[0] >= 2 {
                 let grain = if light[0] == 2 { press_grain(noise, x.to_i32(), y.to_i32(), 0) } else { 0 }
                 c = ground_light(c, x.to_i32(), y.to_i32(), grain, light)
@@ -339,7 +345,7 @@ pub fn compose_ground_stamp(ground: [u32], noise: [u8], light: [i32], palette: [
                 let ambient = (emitters[7] >> 24) & 255
                 if ambient != 0 {
                     let weight = (ambient.to_u32() * std.num.min(16u32, y - horizon)) >> 4
-                    let w = if (key & 511) != 0 { weight >> 2 } else { weight }
+                    let w = (weight * (4 - cover)) >> 2
                     c = mix_ink(c, emitters[7].to_u32(), w)
                 }
                 c = emit_ground(c, x.to_i32(), y.to_i32(), key, emitters, noise, palette)
