@@ -1,7 +1,13 @@
 import { describe, expect, mock, test } from "bun:test";
 import { parse as parseYaml } from "yaml";
 import { TEMPLATES } from "../../client/src/data/templates.ts";
-import { jevSource, type AnswerSource } from "./answering.ts";
+import {
+  jevSource,
+  type AnswerSource,
+  type PartialAnswers,
+} from "./answering.ts";
+import { FAMILIES } from "./families.ts";
+import { stageTwoQuestions } from "./questions.ts";
 import { generateFlower, type Snapshot } from "./pipeline.ts";
 import { FlowerSpecSchema } from "./specSchema.ts";
 import {
@@ -27,6 +33,7 @@ describe("generateFlower with a one shot source", () => {
     Array.fromAsync(
       generateFlower({
         source: jevSource(fakeEvaluationModel(overrides)),
+        oneShot: true,
         prompt: "a frosty iris",
         templateName,
         templates: TEMPLATES,
@@ -105,8 +112,120 @@ describe("generateFlower with a one shot source", () => {
   });
 });
 
+describe("speculative template generation", () => {
+  const input = {
+    prompt: "iris",
+    templateName: "Iris",
+    templates: TEMPLATES,
+    signal,
+    speculative: true,
+  };
+
+  test("shows the template immediately and overlaps both calls without re-asking for a mood change", async () => {
+    const secondStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const calls = mock((_ids: string[]) => {});
+    const source: AnswerSource = async function* (
+      questions,
+    ): AsyncGenerator<PartialAnswers> {
+      calls(Object.keys(questions));
+      if ("mood" in questions) {
+        await secondStarted.promise;
+        yield { strangeness: "faithful", mood: "Frost" };
+        return;
+      }
+      secondStarted.resolve();
+      await release.promise;
+      yield { stem_height: "tall" };
+    };
+    const stream = generateFlower({ ...input, source })[Symbol.asyncIterator]();
+    const provisional = await stream.next();
+    if (provisional.done) throw new Error("missing provisional");
+    expect(provisional.value.stage).toBe(1);
+    expect(parsedSpec(provisional.value).taxonomy.family).toBe("Iridaceae");
+    const update = await stream.next();
+    if (update.done) throw new Error("missing update");
+    expect(update.value.stage).toBe(1);
+    expect(valueOf(update.value, "mood")).toBe("Frost");
+    release.resolve();
+    const final = await stream.next();
+    if (final.done) throw new Error("missing result");
+    expect(final.value.done).toBe(true);
+    expect(final.value.asked).toEqual(calls.mock.calls[1]?.[0]);
+    expect(valueOf(final.value, "stem_height")).toBe("tall");
+    expect((await stream.next()).done).toBe(true);
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  test("reuses unchanged answers and asks only changed or new questions for a stranger iris", async () => {
+    const iris = TEMPLATES.find(t => t.name === "Iris");
+    const real = stageTwoQuestions(FAMILIES.Iridaceae, "invented", iris);
+    const provisional = stageTwoQuestions(FAMILIES.Iridaceae, "faithful", iris);
+    const calls = mock((_ids: string[]) => {});
+    const source: AnswerSource = async function* (
+      questions,
+    ): AsyncGenerator<PartialAnswers> {
+      calls(Object.keys(questions));
+      if ("mood" in questions) yield { strangeness: "invented" };
+      else if ("stem_height" in questions)
+        yield { stem_height: "tall", outer_base_color: "sky" };
+      else yield { outer_base_color: "rose", serration: "Entire" };
+    };
+    const snapshots = await Array.fromAsync(
+      generateFlower({ ...input, source }),
+    );
+    expect(calls).toHaveBeenCalledTimes(3);
+    expect(calls.mock.calls[2]?.[0]).toEqual(
+      Object.keys(real).filter(
+        id => JSON.stringify(real[id]) !== JSON.stringify(provisional[id]),
+      ),
+    );
+    const last = snapshots.at(-1);
+    if (!last) throw new Error("missing result");
+    expect(last.asked).toEqual(Object.keys(real));
+    expect(last.done).toBe(true);
+    expect(valueOf(last, "stem_height")).toBe("tall");
+    expect(valueOf(last, "outer_base_color")).toBe("rose");
+    expect(valueOf(last, "serration")).toBe("Entire");
+  });
+});
+
 describe("generateFlower with a streaming source", () => {
-  test("yields one stage two snapshot per partial, all valid, done only last", async () => {
+  test("delivers the first partial before the blocked second answer", async () => {
+    const release = Promise.withResolvers<void>();
+    const source: AnswerSource = async function* (
+      questions,
+    ): AsyncGenerator<PartialAnswers> {
+      if ("mood" in questions) {
+        yield { family: "Iridaceae" };
+        return;
+      }
+      yield { stem_height: "tall" };
+      await release.promise;
+      yield { pose: "open" };
+    };
+    const stream = generateFlower({
+      source,
+      prompt: "iris",
+      templates: TEMPLATES,
+      signal,
+    })[Symbol.asyncIterator]();
+    await stream.next();
+    const partial = await stream.next();
+    if (partial.done) throw new Error("missing partial");
+    expect(partial.value.done).toBe(false);
+    expect(valueOf(partial.value, "stem_height")).toBe("tall");
+    expect(partial.value.asked).toEqual(
+      Object.keys(stageTwoQuestions(FAMILIES.Iridaceae, "faithful")),
+    );
+    release.resolve();
+    const second = await stream.next();
+    if (second.done) throw new Error("missing second partial");
+    expect(valueOf(second.value, "pose")).toBe("open");
+    await stream.return?.();
+  });
+
+  test("streams each partial and closes with the last snapshot marked done", async () => {
     const source = stagedSource(
       [{ family: "Asteraceae" }, { strangeness: "faithful", mood: "Solar" }],
       [
@@ -127,8 +246,12 @@ describe("generateFlower with a streaming source", () => {
       [1, false],
       [2, false],
       [2, false],
+      [2, false],
       [2, true],
     ]);
+    const partial = snapshots.at(-2);
+    if (!partial) throw new Error("missing partial");
+    expect(snapshots.at(-1)).toEqual({ ...partial, done: true });
     const last = snapshots.at(-1);
     if (last === undefined) throw new Error("no snapshots");
     expect(answerIds(last)).toEqual([
@@ -174,10 +297,11 @@ describe("generateFlower with a streaming source", () => {
       [1, false],
       [2, false],
       [2, false],
+      [2, false],
       [2, true],
     ]);
     const stageTwo = snapshots
-      .slice(1)
+      .slice(1, -1)
       .map(s =>
         s.answers.filter(a => a.id === "pose" || a.id === "has_thorns"),
       );

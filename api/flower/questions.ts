@@ -26,7 +26,6 @@ import {
   SEPAL_COLOR_DESCRIPTIONS,
   SEPAL_REFLEX_DESCRIPTIONS,
   STAGE_TWO_FIELDS,
-  STAGE_TWO_IDS,
   STAMEN_PROMINENCE_DESCRIPTIONS,
   STEM_HEIGHT_DESCRIPTIONS,
   STEM_THICKNESS_DESCRIPTIONS,
@@ -438,6 +437,74 @@ function choiceOptions(
     : [hint, ...legal.filter(option => option !== hint)];
 }
 
+// Stream the skeleton first, then its details. Each gate precedes its dependents.
+const DEVELOPMENTAL_ORDER: readonly StageTwoId[] = [
+  // Stem
+  "stem_height",
+  "stem_thickness",
+  "stem_surface",
+  "stem_style",
+  "stem_color",
+  "has_thorns",
+  "thorn_shape",
+  // Foliage
+  "leaf_shape",
+  "serration",
+  "leaf_vein",
+  "leaf_color",
+  "leaf_droop",
+  "leaf_translucency",
+  "leaf_variegation",
+  "variegation_color",
+  "bracts",
+  "bract_color",
+  "leaf_count_class",
+  // Inflorescence, buds and calyx
+  "inflorescence_kind",
+  "head_count_class",
+  "bud_count_class",
+  "sepal_color",
+  "sepal_reflex",
+  "receptacle_color",
+  // Corolla, color and reproductive organs
+  "petal_count_class",
+  "layer_count",
+  "outer_shape",
+  "inner_shape",
+  "width_class",
+  "pose",
+  "droop",
+  "edge_style",
+  "texture",
+  "vein_pattern",
+  "opacity",
+  "fusion_kind",
+  "outer_base_color",
+  "outer_tip_color",
+  "inner_base_color",
+  "inner_tip_color",
+  "gradient_direction",
+  "pattern_kind",
+  "pattern_color",
+  "life_stage",
+  "stamen_prominence",
+  "filament_color",
+  "anther_color",
+  "pistil_color",
+  "stigma_shape",
+  // Ornamentation and aura
+  "dewdrops",
+  "particle_kind",
+  "particle_color",
+  "iridescence",
+  "bioluminescence",
+  "aura_kind",
+  "aura_color",
+  "pollen_drift",
+  "nectary_glow",
+  "name_noun",
+];
+
 /**
  * A template's inflorescence hint is listed first so it is the model's
  * default reading, and the assembler falls back to it when unanswered.
@@ -448,7 +515,7 @@ export function stageTwoQuestions(
   template?: TemplateInfo,
 ): Questions {
   return Object.fromEntries(
-    STAGE_TWO_IDS.flatMap((id): [string, EvaluationQuestion][] => {
+    DEVELOPMENTAL_ORDER.flatMap((id): [string, EvaluationQuestion][] => {
       if (isBooleanId(id)) {
         const text = BOOLEAN_TEXT[id];
         return [

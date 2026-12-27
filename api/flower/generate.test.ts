@@ -50,6 +50,33 @@ describe("handleGenerateWith", () => {
     });
   });
 
+  test("only Jev template clicks send provisional lineage before the resolved mood", async () => {
+    const handler = handleGenerateWith(() =>
+      stagedSource([{ mood: "Frost" }], [{ stem_height: "tall" }]),
+    );
+    const run = async (model: string) =>
+      (
+        await lines(
+          await handler(post({ prompt: "iris", template_name: "Iris", model })),
+        )
+      ).filter(isSnapshot);
+    const jev = await run("typesafe-ai/jev");
+    expect(jev.map(s => [s.stage, s.done])).toEqual([
+      [1, false],
+      [1, false],
+      [2, true],
+    ]);
+    expect(jev[0]?.spec).not.toBe(jev[1]?.spec);
+    expect(jev[2]).toMatchObject({
+      asked: expect.arrayContaining(["stem_height"]),
+    });
+    expect((await run("text")).map(s => [s.stage, s.done])).toEqual([
+      [1, false],
+      [2, false],
+      [2, true],
+    ]);
+  });
+
   test("the default model is used when the body names none", async () => {
     const sourceFor = mock((_modelId: string) => stagedSource([], []));
     await handleGenerateWith(sourceFor)(post({ prompt: "anything" }));
