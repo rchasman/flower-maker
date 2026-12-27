@@ -13,11 +13,11 @@ test "cast shadows follow archival, lantern on either side, and eclipse shear" {
         draw[15] = (shears[i] + 128) | ((depths[i] + 128) << 8) | (142 << 16)
         let vis = [0u32; 640]
         assert compose_shadow(draw, 0, words, words, noise, 32, 20, mut vis) == 1
-        assert vis[targets[i]] == 1
+        assert vis[targets[i]] == 0x201
     }
 }
 
-test "shadow clips at soil horizon and unions overlapping casts and rejects noisy and dissolved samples" {
+test "shadow clips at soil horizon and unions overlapping casts and rejects dissolved samples" {
     let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 20, 128, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 5, 0, 1, 2, 3, 4, 0, 0]
     let vis = [0u32; 100]
     let words = [8u32, 8, 8, 8, 0]
@@ -25,11 +25,11 @@ test "shadow clips at soil horizon and unions overlapping casts and rejects nois
     assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 0
     draw[1] = 6
     draw[19] = 6
-    vis[31] = 2
+    vis[31] = 0x402
     noise[1711] = 142 // screen (2,6), seed 0x54ad
     noise[3] = 128
-    assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 2
-    assert vis[30] == 1 && vis[31] == 3 && vis[32] == 0 && vis[33] == 0 && vis[34] == 0
+    assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 3
+    assert vis[30] == 0x201 && vis[31] == 0x603 && vis[32] == 0x201 && vis[33] == 0 && vis[34] == 0
 }
 
 test "plant at instance one replaces shadow and ties but not later plants" {
@@ -44,9 +44,9 @@ test "plant at instance one replaces shadow and ties but not later plants" {
     let light = [0i32; 8]
     let palette = [0u32; 7]
     let pixels = [99u32; 4]
-    let vis = [1u32, 131073, 131074, 0]
+    let vis = [0x3ffffu32, 262145, 262146, 0]
     assert compose_splat(draw, 1, words, fields, ramps, noise, light, palette, [0i32; 72], 4, 1, mut pixels, mut vis) == 2
-    assert vis[0] == 131073 && vis[1] == 131073 && vis[2] == 131074 && vis[3] == 0
+    assert vis[0] == 262145 && vis[1] == 262145 && vis[2] == 262146 && vis[3] == 0
     assert pixels[0] == 10 && pixels[1] == 11 && pixels[2] == 99 && pixels[3] == 99
 }
 
@@ -64,7 +64,7 @@ test "two plate rows use distinct sway and clip their left edge in both passes" 
     let pixels = [0u32; 16]
     let vis = [0u32; 16]
     assert compose_shadow(draw, 0, words, words, noise, 4, 4, mut vis) == 3
-    assert vis[12] == 1 && vis[14] == 1 && vis[15] == 1
+    assert vis[12] == 0x201 && vis[14] == 0x201 && vis[15] == 0x201
     assert compose_splat(draw, 0, words, fields, ramps, noise, light, palette, [0i32; 72], 4, 4, mut pixels, mut vis) == 3
     assert pixels[5] == 11 && pixels[6] == 12 && pixels[8] == 13
 }
@@ -111,12 +111,12 @@ test "ground lights shadows before marks and hides ground-only marks behind plan
     noise[65] = 249
     let light = [2i32, 128, 0, 0, 576, 0, 4, 2]
     let palette = [0u32, 0, 0, 0, 0, 0, 0xff040404]
-    let vis = [0u32, 1, 131072, 131073, 0, 1, 0, 1]
+    let vis = [0u32, 0x3ffff, 262144, 262145, 0, 0x200, 0, 0x201]
     let pixels = [99u32; 8]
     let marks = [0x80000006u32, 10, 0x80000007, 11, 0x80000002, 12, 3, 13, 8, 14, 0, 15]
     assert compose_ground_stamp(ground, noise, light, palette, [0i32; 72], marks, 5, 4, 2, vis, mut pixels) == 9
-    assert pixels[0] == 0xff326b94 && pixels[1] == 0xff1a4259
+    assert pixels[0] == 0xff326b94 && pixels[1] == 0xff224f6d
     assert pixels[2] == 99 && pixels[3] == 13
-    assert pixels[4] == 0xff32658c && pixels[5] == 0xff14202b
+    assert pixels[4] == 0xff32658c && pixels[5] == 0xff29445e
     assert pixels[6] == 10 && pixels[7] == 11
 }

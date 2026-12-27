@@ -157,17 +157,20 @@ function cast(
     }),
   });
   const shadows = Array.from(visibility.keys()).filter(
-    i => visibility[i] === 1,
+    i => visibility[i] === 0x200 || visibility[i] === 0x201,
   );
   expect(shadows.length).toBeGreaterThan(0);
   return { pixels, visibility, shadows };
 }
-test("archival stipple darkens soil below and right, behind plants and selection rings", () => {
-  const { pixels, shadows } = cast("archival");
+test("archival shadow darkens soil below and right, behind plants and selection rings", () => {
+  const { pixels, shadows, visibility } = cast("archival");
+  expect(visibility.includes(0x200)).toBeTrue();
+  expect(visibility.includes(0x201)).toBeTrue();
   expect(
     shadows.every(
       i =>
-        pixels[i] === mixInk(ground[i]!, PALETTE[6]!, 168) &&
+        pixels[i] ===
+          mixInk(ground[i]!, PALETTE[6]!, visibility[i] === 0x201 ? 112 : 56) &&
         i >= caster.footY * view.width,
     ),
   ).toBeTrue();

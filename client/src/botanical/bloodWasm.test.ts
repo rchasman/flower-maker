@@ -37,12 +37,12 @@ test("the bundled Blood library has no host dependencies and matches its sources
   expect(stamp.bloodVersion).toStartWith("blood ");
 });
 
-test("preload installs ABI 5 once and its mixer matches the TS oracle", async () => {
+test("preload installs ABI 6 once and its mixer matches the TS oracle", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   await initKernels();
   expect(getKernels().blood).toBe(blood);
-  expect(blood.bk_abi()).toBe(5);
+  expect(blood.bk_abi()).toBe(6);
   for (let i = 0; i < 256; i++) {
     const c = hash(i + 1),
       ink = hash(i + 257),
@@ -182,7 +182,7 @@ test("Blood and TS produce identical shaded pixels and visibility for all six li
     oracle = scene();
   for (const mode of LIGHT_MODES) {
     const expected = reference(() => render(oracle, mode));
-    expect(expected.visibility.includes(1)).toBeTrue();
+    expect(expected.visibility.includes(0x201)).toBeTrue();
     expect(expected.visibility.includes(PLANT_KEY + 2)).toBeTrue();
     expect(render(actual, mode), mode).toEqual(expected);
   }
@@ -232,12 +232,12 @@ test("Blood marks clear slots, retain earlier frames and preserve TS ordering fo
   }
 });
 
-test("ABI 4 is rejected even when all kernel exports exist", async () => {
+test("ABI 5 is rejected even when all kernel exports exist", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   const fallback = await loadKernels(async () => ({
     ...blood,
-    bk_abi: () => 4,
+    bk_abi: () => 5,
   }));
   expect(fallback).toEqual({});
   const pixels = reference(() => render(scene(), "lantern"), fallback);
@@ -250,7 +250,7 @@ test("blocked WASM renders the same frame with the TS fallback", async () => {
     Promise.reject(new Error("blocked")),
   );
   expect(fallback).toEqual({});
-  expect(getKernels().blood?.bk_abi()).toBe(5);
+  expect(getKernels().blood?.bk_abi()).toBe(6);
   const expected = reference(() => render(scene(), "lantern"), fallback);
   expect(expected.visibility.includes(PLANT_KEY + 1)).toBeTrue();
   expect(render(scene(), "lantern")).toEqual(expected);
@@ -267,8 +267,8 @@ async function compareGardenFrames(webgpu: boolean) {
   const traits = await import("./traits.ts");
   await kernels.initKernels();
   const { blood, compose } = kernels.getKernels();
-  if (!compose || blood?.bk_abi() !== 5)
-    throw new Error("Expected Blood ABI 5");
+  if (!compose || blood?.bk_abi() !== 6)
+    throw new Error("Expected Blood ABI 6");
   const press = webgpu
     ? await (await import("./webgpuPress.ts")).tryCreateWebGpuPress()
     : null;
@@ -305,6 +305,8 @@ async function compareGardenFrames(webgpu: boolean) {
     ["", ""],
     ["Solar", "Void", ""],
     ["Solar", ""],
+    ["Rainbow", ""],
+    ["Solar", "Rainbow", ""],
     [
       "Solar",
       "Void",
@@ -330,6 +332,13 @@ async function compareGardenFrames(webgpu: boolean) {
       ambience: { ...rose.ambience!, aura },
     })),
   );
+  const tied = Array.from({ length: 3 }, (_, i) => ({
+    ...rose,
+    id: `tied-${i}`,
+    footX: 120,
+    ambience: { ...rose.ambience!, aura: "Solar" },
+  }));
+  scenes.push([...tied, rose]);
   const stems = Array.from({ length: 13 }, (_, i) =>
     traits.parsePlantTraits(
       i === 2 ? "aura: {kind: Moonlight}" : "name: Rose",
@@ -407,8 +416,8 @@ async function compareGardenFrames(webgpu: boolean) {
   return frames;
 }
 
-test("ABI 5 and TS agree on bouquets, mixed emitters, signed shadows, shake and growth in every mode", async () => {
-  expect(await compareGardenFrames(false)).toBe(30);
+test("ABI 6 and TS agree on bouquets, mixed emitters, signed shadows, shake and growth in every mode", async () => {
+  expect(await compareGardenFrames(false)).toBe(48);
 });
 
 // WEBGPU_PARITY=1 bun test src/botanical/bloodWasm.test.ts (requires agent-browser)
@@ -446,7 +455,7 @@ if (process.env.WEBGPU_PARITY === "1") {
       const script = `(${compareGardenFrames.toString()})(true)`;
       const result =
         await Bun.$`agent-browser --session ${session} eval ${script}`.text();
-      expect(Number(result)).toBe(30);
+      expect(Number(result)).toBe(48);
     } finally {
       await Bun.$`agent-browser --session ${session} close`.quiet().nothrow();
       await server.close();
