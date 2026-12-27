@@ -22,6 +22,9 @@ export function falloff(d2: number, r2: number, inv: number) {
   const q = ((r2 - d2) * inv) >> 16;
   return (q * q) >> 8;
 }
+export function reach(d2: number, r2: number): number {
+  return Math.trunc((r2 * 512) / (2 * r2 + d2));
+}
 export function turnAt(dx: number, dy: number) {
   const p = Math.trunc((dy * 128) / Math.max(1, Math.abs(dx) + Math.abs(dy)));
   return dx >= 0 ? p : 256 - p;
@@ -34,7 +37,7 @@ export function emitInk(
   f: number,
   grain: number,
 ) {
-  if (E[k + 5]! >> 8 !== SPECTRAL) return E[k + 4]! >>> 0;
+  if (((E[k + 5]! >> 8) & 3) !== SPECTRAL) return E[k + 4]! >>> 0;
   const phase =
     (turnAt(dx, dy) + ((256 - f) >> 1) + E[1]! + (grain >> 3)) & 255;
   return E[2 + ((phase * 5) >> 8)]! >>> 0;
@@ -52,15 +55,22 @@ export function emitGround(
     const k = 8 + i * 8,
       dx = x - E[k + 2]!,
       dz = 2 * (y - E[k + 3]!);
-    const f = falloff(dx * dx + dz * dz, E[k + 6]!, E[k + 7]!);
-    if (!f) continue;
+    const d2 = dx * dx + dz * dz,
+      fringe = (key >> (9 + i)) & 1;
+    const f = falloff(d2, E[k + 6]!, E[k + 7]!);
+    if (!f && !fringe) continue;
     const params = E[k + 5]!,
-      mode = params >> 8,
+      mode = (params >> 8) & 3,
       grain = noiseByte(x, y, i * 0x0b11);
     let lum = (f * (params & 255)) >> 8;
     if (mode === RAYED)
       lum = (lum * (256 - 8 * Math.abs((turnAt(dx, dz) & 31) - 16))) >> 8;
-    if ((key >> (9 + i)) & 1) lum = Math.min(255, lum * 2);
+    if (key & 1) lum >>= 1;
+    if (fringe)
+      lum = Math.min(
+        255,
+        Math.max(lum * 2, (reach(d2, E[k + 6]!) * ((params >> 16) & 255)) >> 7),
+      );
     const w = Math.min(budget, (lum * (grain < lum ? 144 : 88)) >> 8);
     if (!w) continue;
     c = mixInk(
@@ -105,15 +115,17 @@ export function emitPlant(
   edge: number,
   organ: number,
   grain: number,
-  own: number,
-  mask: number,
+  receiver: number,
   E: Int32Array,
 ) {
+  const own = receiver & 255,
+    mask = (receiver >> 8) & 255,
+    far = (receiver >> 16) & 255;
   const nx = (FACE_X[face]! * edge + clamp(u, -48, 48) * (16 - edge)) >> 4,
     ny = (FACE_X[(face + 12) & 15]! * edge - 16 * (16 - edge)) >> 4,
     nz = 40 - 2 * edge;
   let key = 0,
-    shade = 0,
+    shade = E[1]! >> 8,
     r = 0,
     g = 0,
     b = 0;
@@ -121,15 +133,22 @@ export function emitPlant(
     if (!((mask >> i) & 1)) continue;
     const k = 8 + i * 8,
       params = E[k + 5]!,
-      mode = params >> 8,
+      mode = (params >> 8) & 3,
       mine = (own >> i) & 1;
     if (mine && (organ >= 4 || mode === SINK)) continue;
     const depth = E[k + 3]! - footY,
       dz = 2 * depth,
       dx = E[k]! - x,
       dy = E[k + 1]! - y - depth;
-    const f = falloff(dx * dx + dy * dy + dz * dz, E[k + 6]!, E[k + 7]!);
-    const lum = ((f * (params & 255)) >> 8) >> mine;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    const f = falloff(d2, E[k + 6]!, E[k + 7]!);
+    let lum = (f * (params & 255)) >> 8;
+    if ((far >> i) & 1)
+      lum = Math.max(
+        lum,
+        (((reach(d2, E[k + 6]!) * 3) >> 2) * ((params >> 16) & 255)) >> 8,
+      );
+    lum >>= mine;
     if (!lum) continue;
     if (mode === SINK) {
       shade += lum;
@@ -145,8 +164,8 @@ export function emitPlant(
       -64,
       64,
     );
-    const w = (lum * (96 + Math.max(0, dot) * 2)) >> 8;
-    shade += (lum * Math.max(0, -dot)) >> 7;
+    const w = (lum * (64 + ((Math.max(0, dot) * 5) >> 1))) >> 8;
+    shade += (lum * Math.max(0, -dot)) >> 6;
     const ink = emitInk(E, k, -dx, -dy, f, grain);
     key += w;
     r += w * (ink & 255);
@@ -171,14 +190,14 @@ function packed(
   spectral = false,
 ) {
   return (
-    (x + 128) |
-    (y << 8) |
-    (density << 16) |
-    (bit << 24) |
-    (Number(spectral) << 28)
+    ((x + 128) & 255) |
+    (((y + 128) & 255) << 8) |
+    ((density & 255) << 16) |
+    ((bit & 15) << 24) |
+    (spectral ? 1 << 28 : 0)
   );
 }
-// The low byte of the fourth word is a one-hot owner, the high byte a receiver mask.
+// Receiver bytes: owner bit, active sources, then long-range sources.
 export function plantCasts(
   index: number,
   footX: number,
@@ -187,8 +206,7 @@ export function plantCasts(
   emitters: EmitterSet = NO_EMITTERS,
 ) {
   let shX = 56,
-    shY = 22,
-    dens = 142;
+    shY = 22;
   if (light[0] === 3) {
     const dx = footX - light[2]!,
       dy = footY - light[3]!,
@@ -199,57 +217,88 @@ export function plantCasts(
     shX = -72;
     shY = 26;
   }
-  const E = emitters.words;
+  const E = emitters.words,
+    n = E[0]!;
+  if (!n) return [packed(shX, shY, 142), 0, 0, 0];
+  const inf = new Int32Array(n),
+    vx = new Int32Array(n),
+    vy = new Int32Array(n);
   let own = 0,
     mask = 0,
+    fill = 0,
+    sum = 0,
     a = 0,
     b = 0,
     c = 0,
-    first = 0,
-    second = 0;
-  for (let i = 0; i < E[0]!; i++) {
+    ia = -1,
+    ib = -1;
+  for (let i = 0; i < n; i++) {
     const k = 8 + i * 8,
       params = E[k + 5]!,
-      strength = params & 255,
-      mode = params >> 8;
+      mode = (params >> 8) & 3;
     const dx = footX - E[k + 2]!,
-      dz = 2 * (footY - E[k + 3]!);
-    if (dz * dz >= E[k + 6]!) continue;
-    mask |= 1 << i;
+      dz = 2 * (footY - E[k + 3]!),
+      r2 = E[k + 6]!;
+    if (dz * dz < r2) mask |= 1 << i;
     if (emitters.owners[i] === index) {
       own = 1 << i;
-      if (mode !== SINK) dens -= (dens * strength) >> 8;
+      if (mode !== SINK) fill = params & 255;
       continue;
     }
     if (mode === SINK) continue;
-    const inf =
-      (falloff(dx * dx + dz * dz, E[k + 6]!, E[k + 7]!) * strength) >> 8;
-    if (inf <= c) continue;
-    const dist = Math.max(24, Math.abs(dx) + Math.abs(dz));
-    const word = packed(
-      clamp(Math.trunc((dx * 96) / dist), -96, 96),
-      clamp(20 + Math.trunc((dz * 24) / dist), 6, 44),
-      0,
-      i + 1,
-      mode === SPECTRAL,
-    );
-    if (inf > a) {
+    const f = (reach(dx * dx + dz * dz, r2) * ((params >> 16) & 255)) >> 8;
+    if (!f) continue;
+    const ax = Math.abs(dx),
+      az = Math.abs(dz);
+    const dist = Math.max(24, Math.max(ax, az) + ((Math.min(ax, az) * 3) >> 3));
+    const len = Math.min(120, 64 + (dist >> 3)),
+      t = Math.trunc((dz * len) / (2 * dist));
+    inf[i] = f;
+    sum += f;
+    vx[i] = Math.trunc((dx * len) / dist);
+    vy[i] = dz >= 0 ? clamp(12 + t, 12, 48) : clamp(t - 10, -32, -10);
+    if (f > a) {
       c = b;
       b = a;
-      a = inf;
-      second = first;
-      first = word;
-    } else if (inf > b) {
+      a = f;
+      ib = ia;
+      ia = i;
+    } else if (f > b) {
       c = b;
-      b = inf;
-      second = word;
-    } else c = inf;
+      b = f;
+      ib = i;
+    } else c = Math.max(c, f);
   }
-  dens -= (dens * Math.min(192, a)) >> 8;
+  // Pool the common influence into the base cast so tied sources cannot erase it.
+  const w0 = Math.max(0, 48 - sum),
+    total = Math.max(48, sum),
+    D = 142 + Math.min(48, sum >> 1);
+  let rest = w0,
+    rx = w0 * shX,
+    ry = w0 * shY;
+  for (let i = 0; i < n; i++) {
+    const q = Math.min(inf[i]!, c);
+    rest += q;
+    rx += q * vx[i]!;
+    ry += q * vy[i]!;
+  }
+  function share(w: number) {
+    const d = Math.min(D, Math.trunc((3 * D * w) / (2 * total)));
+    return d < 6 ? 0 : d;
+  }
+  function cast(i: number, w: number) {
+    if (i < 0) return 0;
+    const mode = (E[8 + i * 8 + 5]! >> 8) & 3;
+    return packed(vx[i]!, vy[i]!, share(w), i + 1, mode === SPECTRAL);
+  }
+  let d0 = share(rest);
+  d0 -= (d0 * fill) >> 8;
+  const far = (ia < 0 ? 0 : 1 << ia) | (ib < 0 ? 0 : 1 << ib);
+  mask |= far;
   return [
-    packed(shX, shY, dens),
-    first | (Math.min(142, a - c) << 16),
-    second | (Math.min(142, b - c) << 16),
-    own | (mask << 8),
+    rest ? packed(Math.trunc(rx / rest), Math.trunc(ry / rest), d0) : 0,
+    cast(ia, a - c),
+    cast(ib, b - c),
+    own | (mask << 8) | (far << 16),
   ];
 }

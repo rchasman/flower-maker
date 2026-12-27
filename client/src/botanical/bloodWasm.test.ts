@@ -1,4 +1,4 @@
-import { PLANT_KEY } from "./emitters.ts";
+import { PLANT_KEY, packEmitters } from "./emitters.ts";
 import {
   AURA_KINDS,
   BIO_PATTERNS,
@@ -15,7 +15,12 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { bloodHashes } from "../../../scripts/stamp-blood.ts";
 import { instantiateBloodSync, setKernels } from "./bloodWasm.ts";
-import { getKernels, initKernels, loadKernels } from "./kernels.ts";
+import {
+  createBloodKernels,
+  getKernels,
+  initKernels,
+  loadKernels,
+} from "./kernels.ts";
 import { mixInk } from "./lighting.ts";
 import { hash } from "./raster.ts";
 import stamp from "./wasm/botanical_blood.json";
@@ -32,12 +37,12 @@ test("the bundled Blood library has no host dependencies and matches its sources
   expect(stamp.bloodVersion).toStartWith("blood ");
 });
 
-test("preload installs ABI 3 once and its mixer matches the TS oracle", async () => {
+test("preload installs ABI 4 once and its mixer matches the TS oracle", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   await initKernels();
   expect(getKernels().blood).toBe(blood);
-  expect(blood.bk_abi()).toBe(3);
+  expect(blood.bk_abi()).toBe(4);
   for (let i = 0; i < 256; i++) {
     const c = hash(i + 1),
       ink = hash(i + 257),
@@ -231,11 +236,176 @@ test("blocked WASM renders the same frame with the TS fallback", async () => {
     Promise.reject(new Error("blocked")),
   );
   expect(fallback).toEqual({});
-  expect(getKernels().blood?.bk_abi()).toBe(3);
+  expect(getKernels().blood?.bk_abi()).toBe(4);
   const expected = reference(() => render(scene(), "lantern"), fallback);
   expect(expected.visibility.includes(PLANT_KEY + 1)).toBeTrue();
   expect(render(scene(), "lantern")).toEqual(expected);
 });
+
+// This function also runs in Chromium, so resolve its dependencies relative to the page.
+async function compareGardenFrames(webgpu: boolean) {
+  const kernels = await import("./kernels.ts");
+  const canvas = await import("./canvasPress.ts");
+  const lighting = await import("./lighting.ts");
+  const emitters = await import("./emitters.ts");
+  const placement = await import("./placement.ts");
+  const plates = await import("./plates.ts");
+  const traits = await import("./traits.ts");
+  await kernels.initKernels();
+  const { blood, compose } = kernels.getKernels();
+  if (!compose || blood?.bk_abi() !== 4)
+    throw new Error("Expected Blood ABI 4");
+  const press = webgpu
+    ? await (await import("./webgpuPress.ts")).tryCreateWebGpuPress()
+    : null;
+  const ctx = webgpu
+    ? document
+        .createElement("canvas")
+        .getContext("2d", { willReadFrequently: true })
+    : null;
+  if (webgpu && (!press || !ctx))
+    throw new Error("WebGPU readback unavailable");
+  const bed = { width: 480, height: 320 };
+  const ground = new Uint32Array(bed.width * bed.height).fill(0xff775533);
+  const ts = new Uint32Array(ground.length),
+    wasm = ts.slice(),
+    visibility = ts.slice(),
+    expected = ts.slice();
+  if (ctx) {
+    ctx.canvas.width = bed.width;
+    ctx.canvas.height = bed.height;
+  }
+  press?.resize(bed, ground);
+  const rose = placement.expandInstances(
+    [
+      {
+        id: "rose",
+        x: 200,
+        y: 260,
+        traits: traits.parsePlantTraits("name: Rose", 43),
+      },
+    ],
+    new plates.PlateCache(),
+  )[0]!;
+  const scenes = [
+    ["", ""],
+    ["Solar", "Void", ""],
+    ["Solar", ""],
+    [
+      "Solar",
+      "Void",
+      "Rainbow",
+      "Flame",
+      "Moonlight",
+      "Storm",
+      "Prismatic",
+      "Electric",
+      "",
+    ],
+  ];
+  let frames = 0;
+  for (const kinds of scenes) {
+    const instances = kinds.map((aura, i) => ({
+      ...rose,
+      tile: i,
+      footX: [200, 260][i] ?? 30 + (i - 2) * 68,
+      footY: [260, 180][i] ?? 155 + (i % 3) * 60,
+      growth: i > 1 ? 0.54 + i * 0.05 : 1,
+      alpha: i > 1 ? 0.81 : 1,
+      ambience: { ...rose.ambience!, aura },
+    }));
+    for (const plant of instances) press?.upload(plant.tile, plant.plate);
+    for (const mode of lighting.LIGHT_MODES) {
+      const time = 2.1,
+        shakeX = -2.7,
+        shakeY = 3.3;
+      const frame = {
+        instances,
+        time,
+        shakeX,
+        shakeY,
+        light: lighting.packLightUniform({
+          ...bed,
+          mode,
+          time,
+          pointerX: 170,
+          pointerY: 115,
+        }),
+        emitters: emitters.packEmitters(instances, time, shakeX, shakeY),
+      };
+      canvas.composeReference(ts, expected, bed, ground, [], frame);
+      compose(wasm, visibility, bed, ground, [], frame);
+      let gpu: Uint32Array | undefined;
+      if (press && ctx) {
+        press.draw(frame);
+        ctx.drawImage(press.canvas, 0, 0);
+        gpu = new Uint32Array(
+          ctx.getImageData(0, 0, bed.width, bed.height).data.buffer,
+        );
+      }
+      for (let i = 0; i < ts.length; i++) {
+        if (
+          wasm[i] !== ts[i] ||
+          visibility[i] !== expected[i] ||
+          (gpu && gpu[i] !== ts[i])
+        )
+          throw new Error(
+            `${mode} ${kinds.join(",")} at ${i}: TS ${ts[i]}, Blood ${wasm[i]}, GPU ${gpu?.[i]}`,
+          );
+      }
+      frames++;
+    }
+  }
+  press?.destroy();
+  return frames;
+}
+
+test("ABI 4 and TS agree on mixed emitters, signed shadows, shake and growth in every mode", async () => {
+  expect(await compareGardenFrames(false)).toBe(24);
+});
+
+// WEBGPU_PARITY=1 bun test src/botanical/bloodWasm.test.ts (requires agent-browser)
+if (process.env.WEBGPU_PARITY === "1") {
+  test("headless Chromium WebGPU matches every TS and Blood pixel", async () => {
+    const { createServer } = await import("vite");
+    const server = await createServer({
+      root: new URL("../../", import.meta.url).pathname,
+      configFile: false,
+      plugins: [
+        {
+          name: "parity-page",
+          configureServer(vite) {
+            vite.middlewares.use(
+              "/src/botanical/parity.html",
+              (_request, response) => {
+                response.setHeader("Content-Type", "text/html");
+                response.end("<!doctype html><title>WebGPU parity</title>");
+              },
+            );
+          },
+        },
+      ],
+      server: { host: "127.0.0.1", port: 0 },
+      logLevel: "error",
+    });
+    const session = `garden-${process.pid}`;
+    try {
+      await server.listen();
+      const url = new URL(
+        "/src/botanical/parity.html",
+        server.resolvedUrls!.local[0]!,
+      );
+      await Bun.$`agent-browser --session ${session} --args --enable-unsafe-webgpu,--ignore-gpu-blocklist open ${url.href}`.quiet();
+      const script = `(${compareGardenFrames.toString()})(true)`;
+      const result =
+        await Bun.$`agent-browser --session ${session} eval ${script}`.text();
+      expect(Number(result)).toBe(24);
+    } finally {
+      await Bun.$`agent-browser --session ${session} close`.quiet().nothrow();
+      await server.close();
+    }
+  }, 30000);
+}
 
 // BLOOD_BENCH=1 bun test src/botanical/bloodWasm.test.ts
 if (process.env.BLOOD_BENCH === "1") {
@@ -308,5 +478,47 @@ if (process.env.BLOOD_BENCH === "1") {
       );
     }
     console.info("compose 320x320", compose(), reference(compose));
+    const bed = { width: 960, height: 480 };
+    const source = flower("Rose");
+    const instances = Array.from({ length: 8 }, (_, i) => ({
+      ...source,
+      footX: 90 + (i % 4) * 250,
+      footY: 225 + 200 * (i >> 2),
+      ambience: { ...source.ambience!, aura: "Solar" },
+    }));
+    const frame = { instances, emitters: packEmitters(instances, 0) };
+    const ground = new Uint32Array(bed.width * bed.height).fill(0xff775533);
+    const pixels = new Uint32Array(ground.length),
+      visibility = pixels.slice();
+    const draw = () => composeFrame(pixels, visibility, bed, ground, [], frame);
+    const blood = instantiateBloodSync(bytes);
+    let elapsed = 0;
+    const timed = createBloodKernels({
+      ...blood,
+      bk_shadow(...args) {
+        const start = performance.now();
+        const writes = blood.bk_shadow(...args);
+        elapsed += performance.now() - start;
+        return writes;
+      },
+    });
+    const shadow: number[] = [];
+    const ms = reference(
+      () =>
+        median(i => {
+          elapsed = 0;
+          draw();
+          if (i >= 16) shadow.push(elapsed);
+        }),
+      timed,
+    );
+    shadow.sort((a, b) => a - b);
+    console.info(
+      "8 spread emitters 960x480",
+      ms,
+      reference(() => median(draw)),
+      "Blood compose_shadow",
+      ((shadow[15]! + shadow[16]!) / 2).toFixed(3),
+    );
   }, 30000);
 }

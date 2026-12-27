@@ -10,7 +10,7 @@ test "cast shadows follow archival, lantern on either side, and eclipse shear" {
     let depths = [22i32, 14, 14, 26]
     let targets = [343u64, 315, 293, 359]
     for i in 0..4 {
-        draw[15] = (shears[i] + 128) | (depths[i] << 8) | (142 << 16)
+        draw[15] = (shears[i] + 128) | ((depths[i] + 128) << 8) | (142 << 16)
         let vis = [0u32; 640]
         assert compose_shadow(draw, 0, words, words, noise, 32, 20, mut vis) == 1
         assert vis[targets[i]] == 1
@@ -18,7 +18,7 @@ test "cast shadows follow archival, lantern on either side, and eclipse shear" {
 }
 
 test "shadow clips at soil horizon and unions overlapping casts and rejects noisy and dissolved samples" {
-    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 19, 128, 0, 0, 0, 0, 0, 0x8e16b8, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
+    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 19, 128, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
     let vis = [0u32; 100]
     let words = [8u32, 8, 8, 8, 0]
     let noise = [0u8; 4096]
@@ -50,7 +50,7 @@ test "plant at instance one replaces shadow and ties but not later plants" {
 }
 
 test "two plate rows use distinct sway and clip their left edge in both passes" {
-    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 19, 256, 0, 0, 0, 0, 0, 0x8e16b8, 0, 0, 0, 0, 1, 1, 1, 2, -1]
+    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 19, 256, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 0, 1, 1, 1, 2, -1]
     let words = [0u32; 322]
     words[160] = 9
     words[161] = 10

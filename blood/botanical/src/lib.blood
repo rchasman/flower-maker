@@ -1,7 +1,7 @@
 namespace botanical
 
 @export("bk_abi")
-pub fn bk_abi() -> u32 { 3u32 }
+pub fn bk_abi() -> u32 { 4u32 }
 
 @export("bk_mix_ink")
 pub fn bk_mix_ink(c: u32, ink: u32, a: u32) -> u32 {

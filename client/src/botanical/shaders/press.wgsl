@@ -58,13 +58,13 @@ fn splatShadow(@builtin(global_invocation_id) id: vec3u) {
     let word = plants[i32(plantIdx)*PLANT_WORDS+15+i32(castSlot)];
     let density = (word >> 16u) & 255;
     if density == 0 { return; }
-    let shear = vec2i((word & 255)-128,(word >> 8u) & 255);
+    let shear = vec2i((word & 255)-128,((word >> 8u) & 255)-128);
     // Invocation rows start at the bounding box, not the foot.
     let local = plant.origin + offset;
     let up = max(0,-local.y);
     let pixel = plant.foot + vec2i(local.x+sway(plant,offset.y),0) + (up*shear)/100;
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
-    if pixel.y < max(i32(view.y)*34/100,plant.foot.y-3) { return; }
+    if pixel.y < i32(view.y)*34/100 { return; }
     if grainAt(pixel,0x54adu) < density && opaque(plant,offset) {
         var bit = u32((word >> 24u) & 15);
         if (word >> 28u) != 0 {
@@ -166,12 +166,15 @@ fn falloff(d2: i32, r2: i32, inv: i32) -> i32 {
     let q = ((r2-d2)*inv) >> 16u;
     return (q*q) >> 8u;
 }
+fn reach(d2: i32, r2: i32) -> i32 {
+    return r2*512/(2*r2+d2);
+}
 fn turnAt(dx: i32, dy: i32) -> i32 {
     let p = dy*128/max(1,abs(dx)+abs(dy));
     return select(256-p,p,dx>=0);
 }
 fn emitInk(k: i32, dx: i32, dy: i32, f: i32, grain: i32) -> u32 {
-    if (ew(k+5) >> 8u) != 2 { return u32(ew(k+4)); }
+    if ((ew(k+5) >> 8u) & 3) != 2 { return u32(ew(k+4)); }
     let phase = (turnAt(dx,dy)+((256-f) >> 1u)+ew(1)+(grain >> 3u)) & 255;
     return u32(ew(2+((phase*5) >> 8u)));
 }
@@ -183,13 +186,19 @@ fn emitGround(base: u32, pixel: vec2i, key: u32) -> u32 {
         let k = 8+i*8;
         let dx = pixel.x-ew(k+2);
         let dz = 2*(pixel.y-ew(k+3));
-        let f = falloff(dx*dx+dz*dz,ew(k+6),ew(k+7));
-        if f == 0 { continue; }
-        let mode = ew(k+5) >> 8u;
+        let d2 = dx*dx+dz*dz;
+        let fringe = (key >> u32(9+i)) & 1u;
+        let f = falloff(d2,ew(k+6),ew(k+7));
+        if f == 0 && fringe == 0u { continue; }
+        let mode = (ew(k+5) >> 8u) & 3;
         let grain = grainAt(pixel,u32(i*0x0b11));
         var lum = (f*(ew(k+5) & 255)) >> 8u;
         if mode == 1 { lum = (lum*(256-8*abs((turnAt(dx,dz) & 31)-16))) >> 8u; }
-        if ((key >> u32(9+i)) & 1u) != 0u { lum = min(255,lum*2); }
+        if (key & 1u) != 0u { lum >>= 1u; }
+        if fringe != 0u {
+            let steady = (ew(k+5) >> 16u) & 255;
+            lum = min(255,max(lum*2,(reach(d2,ew(k+6))*steady) >> 7u));
+        }
         let w = min(budget,(lum*select(88,144,grain<lum)) >> 8u);
         if w == 0 { continue; }
         let tint = select(emitInk(k,dx,dz,f,grain),0xff040404u,mode==3);
@@ -201,33 +210,40 @@ fn emitGround(base: u32, pixel: vec2i, key: u32) -> u32 {
 const FACE_X = array<i32,16>(64,59,45,24,0,-24,-45,-59,-64,-59,-45,-24,0,24,45,59);
 struct Incident { key: i32, shade: i32, tint: u32 }
 fn emitPlant(plant: Plant, pixel: vec2i, u: i32, face: i32, edge: i32, organ: u32, grain: i32) -> Incident {
-    let mask = plant.receiver >> 8u;
-    if mask == 0 { return Incident(0,0,0u); }
+    let own = plant.receiver & 255;
+    let mask = (plant.receiver >> 8u) & 255;
+    let far = (plant.receiver >> 16u) & 255;
     let nx = (FACE_X[face]*edge+clamp(u,-48,48)*(16-edge)) >> 4u;
     let ny = (FACE_X[(face+12) & 15]*edge-16*(16-edge)) >> 4u;
     let nz = 40-2*edge;
     var key = 0;
-    var shade = 0;
+    var shade = ew(1) >> 8u;
     var rgb = vec3i(0);
     for (var i=0; i<ew(0); i++) {
         if ((mask >> u32(i)) & 1) == 0 { continue; }
         let k = 8+i*8;
-        let mode = ew(k+5) >> 8u;
-        let mine = (plant.receiver >> u32(i)) & 1;
+        let mode = (ew(k+5) >> 8u) & 3;
+        let mine = (own >> u32(i)) & 1;
         if mine != 0 && (organ >= 4u || mode == 3) { continue; }
         let depth = ew(k+3)-plant.foot.y;
         let dz = 2*depth;
         let dx = ew(k)-pixel.x;
         let dy = ew(k+1)-pixel.y-depth;
-        let f = falloff(dx*dx+dy*dy+dz*dz,ew(k+6),ew(k+7));
-        let lum = ((f*(ew(k+5) & 255)) >> 8u) >> u32(mine);
+        let d2 = dx*dx+dy*dy+dz*dz;
+        let f = falloff(d2,ew(k+6),ew(k+7));
+        var lum = (f*(ew(k+5) & 255)) >> 8u;
+        if ((far >> u32(i)) & 1) != 0 {
+            let steady = (ew(k+5) >> 16u) & 255;
+            lum = max(lum,(((reach(d2,ew(k+6))*3) >> 2u)*steady) >> 8u);
+        }
+        lum >>= u32(mine);
         if lum == 0 { continue; }
         if mode == 3 { shade += lum; continue; }
         let mx = max(abs(dx),max(abs(dy),abs(dz)));
         let len = max(1,mx+(((abs(dx)+abs(dy)+abs(dz)-mx)*3) >> 3u));
         let facing = clamp((nx*dx+ny*dy+nz*dz)/len,-64,64);
-        let w = (lum*(96+max(0,facing)*2)) >> 8u;
-        shade += (lum*max(0,-facing)) >> 7u;
+        let w = (lum*(64+((max(0,facing)*5) >> 1u))) >> 8u;
+        shade += (lum*max(0,-facing)) >> 6u;
         let ink = emitInk(k,-dx,-dy,f,grain);
         key += w;
         rgb += w*vec3i(vec3u(ink,ink >> 8u,ink >> 16u) & vec3u(255u));
@@ -270,7 +286,8 @@ fn plantInk(plant: Plant, pixel: vec2i) -> u32 {
         + ((auraDim*(15-edge)) >> 3u) - ((rimLight*auraLift) >> 7u)
         + select(0,(pulse*72) >> 8u,emitting) - ((e*300) >> 8u);
     let outlined = (m & 4u) != 0u && delta0 >= 0;
-    let incident = emitPlant(plant,pixel,offset.x+plant.origin.x,face,edge,organ,grain);
+    var incident = Incident(0,0,0u);
+    if ew(0) > 0 { incident = emitPlant(plant,pixel,offset.x+plant.origin.x,face,edge,organ,grain); }
     let delta = delta0 + ((incident.shade*220) >> 8u) - ((incident.key*300) >> 8u);
     var step = m & 3u;
     if delta != 0 { step = u32(clamp(((i32(m) >> 16u)+3*delta+1023) >> 10u,0,3)); }
@@ -303,7 +320,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     } else {
         if (key & 511u) != 0u { color = mixInk(color,0xff040404u,168); }
         if light.mode >= 2 { color = groundLight(color,i32(id.x),i32(id.y)); }
-        if id.y >= view.y*34u/100u && ew(0) > 0 { color = emitGround(color,vec2i(id.xy),key); }
+        let horizon = view.y*34u/100u;
+        if id.y >= horizon && ew(0) > 0 {
+            let ambient = (ew(7) >> 24u) & 255;
+            if ambient != 0 {
+                let w = (ambient*min(16,i32(id.y-horizon))) >> 4u;
+                color = mixInk(color,u32(ew(7)),select(w,w >> 2u,(key & 511u) != 0u));
+            }
+            color = emitGround(color,vec2i(id.xy),key);
+        }
     }
     textureStore(resolved,vec2i(id.xy),unpack4x8unorm(color));
 }
