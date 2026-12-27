@@ -85,7 +85,7 @@ interface Note extends DisplayRow {
   heading?: DisplayRow;
 }
 
-const WINDOW_ROWS = 11;
+const WINDOW_ROWS = 16;
 
 export class YamlReadout {
   title = "";

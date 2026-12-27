@@ -21,8 +21,8 @@ interface Frame {
   reduced: boolean;
 }
 
-const W = 232;
-const H = 204;
+const W = 244;
+const H = 272;
 const COMPACT_H = 56;
 const inset = 8;
 type Side = "right" | "left";
