@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useAuth } from "react-oidc-context";
 import { hasStoredOidcSession } from "../auth/oidcConfig.ts";
+import { shouldReconnectForAuth } from "../landing/loadStage.ts";
 import { useSpacetimeDB, useUsers } from "../spacetime/hooks.ts";
 import {
   getMyIdentity,
@@ -66,6 +67,15 @@ function identityStr(id: unknown): string | null {
 export function SessionProvider({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const oidcToken = auth.user?.id_token;
+  const oidcSubject =
+    typeof auth.user?.profile.sub === "string"
+      ? auth.user.profile.sub
+      : undefined;
+  const authAccountKey = oidcToken
+    ? `oidc:${oidcSubject ?? "signed-in"}`
+    : "anon";
+  const connectedAccountKey = useRef<string | null>(null);
+  const lastKnownUser = useRef<User | null>(null);
   const claimAttempted = useRef(false);
   // Read before connect() writes a fresh anonymous token for a first-time visitor.
   const returningSession = useRef(hasSavedAnonToken());
@@ -74,13 +84,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const claimDue = useRef(getSavedAnonIdentityHex() !== null);
   const [claimGaveUp, setClaimGaveUp] = useState(false);
 
-  // If user just signed in via OIDC, disconnect the anonymous connection
-  // so useSpacetimeDB reconnects with the OIDC token
+  // Only tear down the socket when upgrading from anonymous to OIDC (or changing
+  // OIDC account), never on a routine silent token refresh for the same user.
   useEffect(() => {
-    if (oidcToken) {
+    const previous = connectedAccountKey.current;
+    connectedAccountKey.current = authAccountKey;
+    if (shouldReconnectForAuth(previous, authAccountKey, Boolean(oidcToken))) {
+      lastKnownUser.current = null;
       disconnect();
     }
-  }, [oidcToken]);
+  }, [authAccountKey, oidcToken]);
 
   const { state, conn } = useSpacetimeDB(oidcToken);
   const users = useUsers(conn);
@@ -107,9 +120,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const syncedUsers =
     users.length > 0 || !conn ? users : [...conn.db.user.iter()];
 
-  const myUser = identityHex
+  const liveUser = identityHex
     ? (syncedUsers.find(u => identityStr(u.identity) === identityHex) ?? null)
     : null;
+  if (liveUser) lastKnownUser.current = liveUser;
+  const myUser = state === "connected" ? liveUser : lastKnownUser.current;
 
   const claimPending =
     auth.isAuthenticated && claimDue.current && !myUser && !claimGaveUp;

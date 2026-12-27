@@ -42,3 +42,26 @@ export function landingGateState(
   if (state === "connecting") return "connecting";
   return "error";
 }
+
+/** Whether a visitor should remain admitted into the garden. */
+export function shouldAdmitVisitor(
+  previouslyAdmitted: boolean,
+  loadStage: LoadStage | null,
+  userName: string | null | undefined,
+): boolean {
+  if (previouslyAdmitted) return true;
+  return !loadStage && Boolean(userName);
+}
+
+/** Whether changing OIDC state requires tearing down an existing socket. */
+export function shouldReconnectForAuth(
+  previousAccountKey: string | null,
+  nextAccountKey: string,
+  hasOidcToken: boolean,
+): boolean {
+  return (
+    previousAccountKey !== null &&
+    previousAccountKey !== nextAccountKey &&
+    hasOidcToken
+  );
+}

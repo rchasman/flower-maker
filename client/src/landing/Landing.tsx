@@ -1,9 +1,13 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useAuth } from "react-oidc-context";
 import { useSession } from "../session/SessionProvider.tsx";
 import { AssemblyLineCanvas } from "./AssemblyLineCanvas.tsx";
 import { SignedInLoader } from "./SignedInLoader.tsx";
-import { landingGateState, signedInLoadStage } from "./loadStage.ts";
+import {
+  landingGateState,
+  shouldAdmitVisitor,
+  signedInLoadStage,
+} from "./loadStage.ts";
 import "./landing.css";
 
 interface LandingProps {
@@ -26,6 +30,7 @@ export function Landing({ children }: LandingProps) {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const admitted = useRef(false);
 
   const loadStage = signedInLoadStage({
     authRestoring,
@@ -35,8 +40,12 @@ export function Landing({ children }: LandingProps) {
     claimPending,
   });
 
-  // Wait for the signed-in identity before admitting a named visitor.
-  if (!loadStage && myUser?.name) return <>{children}</>;
+  // Once admitted, keep the garden mounted across transient mobile WebSocket
+  // reconnects so switching apps never kicks the visitor back to the login screen.
+  if (shouldAdmitVisitor(admitted.current, loadStage, myUser?.name)) {
+    admitted.current = true;
+    return <>{children}</>;
+  }
 
   const connected = state === "connected" && conn !== null;
   const gate = landingGateState(state, conn !== null);

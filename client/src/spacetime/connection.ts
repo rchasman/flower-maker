@@ -5,15 +5,28 @@ const SPACETIMEDB_URI =
 const SPACETIMEDB_MODULE =
   import.meta.env.VITE_SPACETIMEDB_MODULE ?? "flower-picker";
 
+const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
+
 let connection: DbConnection | null = null;
 let myIdentity: unknown = null;
 let connectPromise: Promise<DbConnection> | null = null;
+let lastOidcToken: string | undefined;
+let intentionalDisconnect = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryAttempt = 0;
+let resumeInstalled = false;
 
 export type ConnectionState =
   | "disconnected"
   | "connecting"
   | "connected"
   | "error";
+
+/** Next reconnect delay in ms, capped at 8 s. */
+export function reconnectDelayMs(attempt: number): number {
+  const index = Math.max(0, Math.min(attempt, RECONNECT_DELAYS_MS.length - 1));
+  return RECONNECT_DELAYS_MS[index] ?? 8000;
+}
 
 /** Get the current user's SpacetimeDB identity (available after connect). */
 export function getMyIdentity(): unknown {
@@ -82,8 +95,64 @@ export function clearSavedAnonIdentity(): void {
   localStorage.removeItem(ANON_TOKEN_KEY);
 }
 
+function clearRetryTimer(): void {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
+
+function isPageHidden(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
+}
+
+function scheduleReconnect(): void {
+  if (
+    intentionalDisconnect ||
+    connection ||
+    connectPromise ||
+    retryTimer !== null ||
+    isPageHidden()
+  ) {
+    return;
+  }
+  const delay = reconnectDelayMs(retryAttempt);
+  retryAttempt += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (intentionalDisconnect || connection || connectPromise || isPageHidden())
+      return;
+    void connect(lastOidcToken).catch(() => {});
+  }, delay);
+}
+
+function reconnectOnResume(): void {
+  if (intentionalDisconnect || connection || connectPromise || isPageHidden())
+    return;
+  clearRetryTimer();
+  retryAttempt = 0;
+  void connect(lastOidcToken).catch(() => {});
+}
+
+function installResumeListeners(): void {
+  if (resumeInstalled || typeof window === "undefined") return;
+  resumeInstalled = true;
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") reconnectOnResume();
+    });
+  }
+  window.addEventListener("online", reconnectOnResume);
+  window.addEventListener("pageshow", reconnectOnResume);
+}
+
 /** Disconnect the current connection so we can reconnect with a different token. */
 export function disconnect(): void {
+  intentionalDisconnect = true;
+  clearRetryTimer();
+  retryAttempt = 0;
   if (connection) {
     connection.disconnect();
     connection = null;
@@ -94,6 +163,11 @@ export function disconnect(): void {
 }
 
 export async function connect(oidcToken?: string): Promise<DbConnection> {
+  lastOidcToken = oidcToken;
+  intentionalDisconnect = false;
+  clearRetryTimer();
+  installResumeListeners();
+
   if (connection) return connection;
   if (connectPromise) return connectPromise;
 
@@ -131,6 +205,7 @@ export async function connect(oidcToken?: string): Promise<DbConnection> {
           (conn as DbConnection)
             .subscriptionBuilder()
             .onApplied(() => {
+              retryAttempt = 0;
               console.log(
                 "[spacetimedb] subscription applied — client cache ready",
               );
@@ -142,12 +217,14 @@ export async function connect(oidcToken?: string): Promise<DbConnection> {
           console.error("[spacetimedb] connection error:", args[1]);
           connectPromise = null;
           notify("error", null);
+          scheduleReconnect();
         })
         .onDisconnect((...args: unknown[]) => {
           if (args[1]) console.warn("[spacetimedb] disconnected:", args[1]);
           connection = null;
           connectPromise = null;
           notify("disconnected", null);
+          scheduleReconnect();
         })
         .build() as DbConnection;
 
@@ -159,6 +236,7 @@ export async function connect(oidcToken?: string): Promise<DbConnection> {
       );
       connectPromise = null;
       notify("error", null);
+      scheduleReconnect();
       throw err;
     }
   })();
