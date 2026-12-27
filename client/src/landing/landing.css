@@ -66,6 +66,13 @@
     font-size: 0.9375rem;
   }
 
+  .invitation__status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+
   .invitation h1 {
     max-width: 22ch;
     font-size: clamp(2.75rem, 5.5vw, 5rem);

@@ -3,7 +3,7 @@ import { useAuth } from "react-oidc-context";
 import { useSession } from "../session/SessionProvider.tsx";
 import { AssemblyLineCanvas } from "./AssemblyLineCanvas.tsx";
 import { SignedInLoader } from "./SignedInLoader.tsx";
-import { signedInLoadStage } from "./loadStage.ts";
+import { landingGateState, signedInLoadStage } from "./loadStage.ts";
 import "./landing.css";
 
 interface LandingProps {
@@ -30,6 +30,7 @@ export function Landing({ children }: LandingProps) {
   if (!loadStage && myUser?.name) return <>{children}</>;
 
   const connected = state === "connected" && conn !== null;
+  const gate = landingGateState(state, conn !== null);
   const handleSubmit = async () => {
     const trimmed = draft.trim();
     if (!connected || submitting || !trimmed) return;
@@ -46,6 +47,64 @@ export function Landing({ children }: LandingProps) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const renderGate = () => {
+    if (gate === "entry") {
+      return (
+        <>
+          <form
+            className="invitation__form"
+            onSubmit={event => {
+              event.preventDefault();
+              void handleSubmit();
+            }}
+          >
+            <label htmlFor="gardener-name" className="field-label">
+              Your name
+            </label>
+            <div className="invitation__entry">
+              <input
+                id="gardener-name"
+                className="field"
+                autoComplete="nickname"
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                maxLength={MAX_NAME_LENGTH}
+                autoFocus
+                required
+                readOnly={submitting}
+              />
+              <button
+                type="submit"
+                disabled={submitting || !draft.trim()}
+                className="btn btn--primary"
+              >
+                Enter the garden
+              </button>
+            </div>
+          </form>
+          {error && (
+            <p className="error-note" role="alert">
+              {error}
+            </p>
+          )}
+        </>
+      );
+    }
+    if (gate === "connecting") {
+      return (
+        <p className="invitation__status" role="status">
+          <span className="growing-dot" aria-hidden="true" /> Connecting to the
+          garden
+        </p>
+      );
+    }
+    return (
+      <p className="error-note" role="alert">
+        We can't reach the garden. Refresh to try again.
+      </p>
+    );
   };
 
   return (
@@ -79,50 +138,7 @@ export function Landing({ children }: LandingProps) {
               Every stem is generated from real botany as you watch, and grows
               live beside what everyone else is streaming in.
             </p>
-            <form
-              className="invitation__form"
-              onSubmit={event => {
-                event.preventDefault();
-                void handleSubmit();
-              }}
-            >
-              <label htmlFor="gardener-name" className="field-label">
-                Your name
-              </label>
-              <div className="invitation__entry">
-                <input
-                  id="gardener-name"
-                  className="field"
-                  autoComplete="nickname"
-                  value={draft}
-                  onChange={event => setDraft(event.target.value)}
-                  maxLength={MAX_NAME_LENGTH}
-                  autoFocus
-                  required
-                  readOnly={submitting}
-                />
-                <button
-                  type="submit"
-                  disabled={!connected || submitting || !draft.trim()}
-                  className="btn btn--primary"
-                >
-                  Enter the garden
-                </button>
-              </div>
-            </form>
-            {state === "connecting" && (
-              <p role="status">Connecting to the garden</p>
-            )}
-            {(state === "disconnected" || state === "error") && (
-              <p className="error-note" role="alert">
-                We can't reach the garden. Refresh to try again.
-              </p>
-            )}
-            {connected && error && (
-              <p className="error-note" role="alert">
-                {error}
-              </p>
-            )}
+            {renderGate()}
           </section>
         )}
       </div>

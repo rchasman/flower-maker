@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { signedInLoadStage } from "./loadStage.ts";
+import { landingGateState, signedInLoadStage } from "./loadStage.ts";
 
 const base = {
   authRestoring: false,
@@ -49,5 +49,22 @@ describe("signedInLoadStage", () => {
 
   test("releases a signed-in visitor once connected and claimed", () => {
     expect(signedInLoadStage(base)).toBeNull();
+  });
+});
+
+describe("landingGateState", () => {
+  test("hides name entry while connecting to the garden", () => {
+    expect(landingGateState("connecting", false)).toBe("connecting");
+    expect(landingGateState("connecting", true)).toBe("connecting");
+  });
+
+  test("shows name entry only once connected with a live connection", () => {
+    expect(landingGateState("connected", true)).toBe("entry");
+    expect(landingGateState("connected", false)).toBe("error");
+  });
+
+  test("hides name entry when disconnected or errored", () => {
+    expect(landingGateState("disconnected", false)).toBe("error");
+    expect(landingGateState("error", false)).toBe("error");
   });
 });

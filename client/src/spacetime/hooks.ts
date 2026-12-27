@@ -12,7 +12,9 @@ import type {
 } from "./types.ts";
 
 export function useSpacetimeDB(oidcToken?: string) {
-  const [state, setState] = useState<ConnectionState>("disconnected");
+  const [state, setState] = useState<ConnectionState>(() =>
+    getConnection() ? "connected" : "connecting",
+  );
   const [conn, setConn] = useState<DbConnection | null>(getConnection());
 
   useEffect(() => {
