@@ -1,3 +1,4 @@
+import { EMITTER_WORDS, NO_EMITTERS } from "./emitters.ts";
 import { getGpu } from "../gpu/gpu.ts";
 import { ARCHIVAL_LIGHT } from "./lighting.ts";
 import { composeFrame, engravedPlate } from "./canvasPress.ts";
@@ -105,24 +106,33 @@ export async function tryCreateWebGpuPress(
       size,
       usage: usage | GPUBufferUsage.COPY_DST,
     });
-  const { params, light, plates, fields, ramps, noise, initialPlants } =
-    allocate(() => {
-      context.configure({ device, format, alphaMode: "opaque" });
-      const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
-      const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
-        ramps = buffer("Pigments", CAPACITY * 32 * 4);
-      const noise = buffer("Stipple", 4096 * 4);
-      device.queue.writeBuffer(noise, 0, Uint32Array.from(NOISE));
-      return {
-        params,
-        light: buffer("Light", 32, GPUBufferUsage.UNIFORM),
-        plates,
-        fields: buffer("Engraved fields", CAPACITY * TILE_W * TILE_H * 4),
-        ramps,
-        noise,
-        initialPlants: buffer("Plants", 1024 * CAPACITY),
-      };
-    });
+  const {
+    params,
+    light,
+    emitters,
+    plates,
+    fields,
+    ramps,
+    noise,
+    initialPlants,
+  } = allocate(() => {
+    context.configure({ device, format, alphaMode: "opaque" });
+    const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
+    const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
+      ramps = buffer("Pigments", CAPACITY * 32 * 4);
+    const noise = buffer("Stipple", 4096 * 4);
+    device.queue.writeBuffer(noise, 0, Uint32Array.from(NOISE));
+    return {
+      params,
+      emitters: buffer("Emitters", EMITTER_WORDS * 4, GPUBufferUsage.UNIFORM),
+      light: buffer("Light", 32, GPUBufferUsage.UNIFORM),
+      plates,
+      fields: buffer("Engraved fields", CAPACITY * TILE_W * TILE_H * 4),
+      ramps,
+      noise,
+      initialPlants: buffer("Plants", 1024 * CAPACITY),
+    };
+  });
   let plants = initialPlants,
     words = new Int32Array(plants.size / 4);
   let soil: Uint32Array;
@@ -151,7 +161,12 @@ export async function tryCreateWebGpuPress(
       noise,
       marks,
     ].map(buffer => ({ buffer }));
-    bindings.push(image, { buffer: light }, { buffer: fields });
+    bindings.push(
+      image,
+      { buffer: light },
+      { buffer: fields },
+      { buffer: emitters },
+    );
     const group = (pipeline: GPUComputePipeline, indices: number[]) =>
       device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
@@ -160,9 +175,9 @@ export async function tryCreateWebGpuPress(
           resource: bindings[binding]!,
         })),
       });
-    shadowGroup = group(shadowPipeline, [0, 1, 3, 4, 6, 9]);
+    shadowGroup = group(shadowPipeline, [0, 1, 3, 4, 6, 10]);
     splatGroup = group(splat, [0, 1, 3, 4, 6]);
-    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
+    resolveGroup = group(resolve, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
     stampGroup = group(stamp, [0, 4, 7, 8]);
     blitGroup = device.createBindGroup({
       layout: blit.getBindGroupLayout(0),
@@ -234,6 +249,14 @@ export async function tryCreateWebGpuPress(
         uniform.buffer,
         uniform.byteOffset,
         uniform.byteLength,
+      );
+      const E = (frame.emitters ?? NO_EMITTERS).words;
+      device.queue.writeBuffer(
+        emitters,
+        0,
+        E.buffer,
+        E.byteOffset,
+        E.byteLength,
       );
       const list = packDrawList(frame, words, p => {
         const { plate, seed, tile } = p;
@@ -312,7 +335,7 @@ export async function tryCreateWebGpuPress(
         if (instances.length) {
           const x = Math.ceil(maxWidth / 8),
             y = Math.ceil(maxHeight / 8);
-          run(shadowPipeline, shadowGroup, x, y, instances.length);
+          run(shadowPipeline, shadowGroup, x, y, instances.length * 3);
           run(splat, splatGroup, x, y, instances.length);
         }
         run(resolve, resolveGroup, Math.ceil(width / 8), Math.ceil(height / 8));
@@ -336,7 +359,16 @@ export async function tryCreateWebGpuPress(
     destroy() {
       alive = false;
       releaseView();
-      for (const b of [params, light, plates, fields, ramps, noise, plants])
+      for (const b of [
+        params,
+        light,
+        emitters,
+        plates,
+        fields,
+        ramps,
+        noise,
+        plants,
+      ])
         b.destroy();
       context.unconfigure();
       canvas.remove();

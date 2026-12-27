@@ -1,3 +1,4 @@
+import { PLANT_KEY } from "./emitters.ts";
 import {
   AURA_KINDS,
   BIO_PATTERNS,
@@ -31,12 +32,12 @@ test("the bundled Blood library has no host dependencies and matches its sources
   expect(stamp.bloodVersion).toStartWith("blood ");
 });
 
-test("preload installs ABI 2 once and its mixer matches the TS oracle", async () => {
+test("preload installs ABI 3 once and its mixer matches the TS oracle", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   await initKernels();
   expect(getKernels().blood).toBe(blood);
-  expect(blood.bk_abi()).toBe(2);
+  expect(blood.bk_abi()).toBe(3);
   for (let i = 0; i < 256; i++) {
     const c = hash(i + 1),
       ink = hash(i + 257),
@@ -176,7 +177,7 @@ test("Blood and TS produce identical shaded pixels and visibility for all six li
   for (const mode of LIGHT_MODES) {
     const expected = reference(() => render(oracle, mode));
     expect(expected.visibility.includes(1)).toBeTrue();
-    expect(expected.visibility.includes(4)).toBeTrue();
+    expect(expected.visibility.includes(PLANT_KEY + 2)).toBeTrue();
     expect(render(actual, mode), mode).toEqual(expected);
   }
 });
@@ -230,9 +231,9 @@ test("blocked WASM renders the same frame with the TS fallback", async () => {
     Promise.reject(new Error("blocked")),
   );
   expect(fallback).toEqual({});
-  expect(getKernels().blood?.bk_abi()).toBe(2);
+  expect(getKernels().blood?.bk_abi()).toBe(3);
   const expected = reference(() => render(scene(), "lantern"), fallback);
-  expect(expected.visibility.includes(3)).toBeTrue();
+  expect(expected.visibility.includes(PLANT_KEY + 1)).toBeTrue();
   expect(render(scene(), "lantern")).toEqual(expected);
 });
 

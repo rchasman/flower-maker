@@ -1,3 +1,4 @@
+import { PLANT_KEY } from "./emitters.ts";
 import { generateSoilBed } from "./bed.ts";
 import { expect, test } from "bun:test";
 import { NOISE } from "./noise.ts";
@@ -217,14 +218,14 @@ test("all visible pixels match picking after shear, shake, growth and dissolve",
     cache.plates,
     { instances, marks: packed, shakeX: 3, shakeY: -2 },
   );
-  expect(vis.some(v => v === 2)).toBeTrue();
-  expect(vis.some(v => v === 3)).toBeTrue();
+  expect(vis.some(v => v === PLANT_KEY)).toBeTrue();
+  expect(vis.some(v => v === PLANT_KEY + 1)).toBeTrue();
   expect(out.every(c => palette.has(c))).toBeTrue();
   expect(
     vis.every(
       (v, i) =>
         pickInstance(instances, i % view.width, i / view.width, 3, -2, 0) ===
-        (v >= 2 ? (instances[v - 2] ?? null) : null),
+        (v >= PLANT_KEY ? (instances[v - PLANT_KEY] ?? null) : null),
     ),
   ).toBeTrue();
 });
@@ -271,8 +272,8 @@ test("engraving and blue noise stay fixed to the same material through a gust", 
     composeFrame(pixels, visible, view, ground, cache.plates, { instances });
     const samples = [];
     for (let i = 0; i < visible.length; i++)
-      if (visible[i]! >= 2) samples.push(pixels[i]);
-    return { samples, first: visible.indexOf(2) };
+      if (visible[i]! >= PLANT_KEY) samples.push(pixels[i]);
+    return { samples, first: visible.indexOf(PLANT_KEY) };
   });
   expect(frames[0]!.first).not.toBe(frames[1]!.first);
   expect(frames[0]!.samples).toEqual(frames[1]!.samples);

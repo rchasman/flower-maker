@@ -1,4 +1,5 @@
 import type { Plate } from "./bake.ts";
+import type { EmitterSet } from "./emitters.ts";
 import type { LightUniform } from "./lighting.ts";
 import type { PackedMarks } from "./marks.ts";
 import type { Instance } from "./placement.ts";
@@ -13,6 +14,7 @@ export interface PressFrame {
   shakeX?: number;
   shakeY?: number;
   light?: LightUniform;
+  emitters?: EmitterSet;
   time?: number;
 }
 export interface Press {

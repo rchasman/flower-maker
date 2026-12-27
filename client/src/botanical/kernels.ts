@@ -1,3 +1,4 @@
+import { EMITTER_WORDS, NO_EMITTERS } from "./emitters.ts";
 import type { BloodContext } from "./bloodWasm.ts";
 import { packDrawList, PLANT_WORDS } from "./drawList.ts";
 import { ARCHIVAL_LIGHT } from "./lighting.ts";
@@ -14,7 +15,12 @@ import {
   composeReference,
 } from "./canvasPress.ts";
 import { createBloodMarks } from "./marks.ts";
-import { fetchBlood, instantiateBloodSync, setKernels } from "./bloodWasm.ts";
+import {
+  ABI,
+  fetchBlood,
+  instantiateBloodSync,
+  setKernels,
+} from "./bloodWasm.ts";
 
 import type { composeFrame } from "./canvasPress.ts";
 import type { buildMarks } from "./marks.ts";
@@ -63,6 +69,8 @@ export function installBloodSync(bytes: BufferSource) {
 export function createBloodKernels(
   blood: ReturnType<typeof instantiateBloodSync>,
 ): BotanicalKernels {
+  if (blood.bk_abi() !== ABI)
+    throw new Error("Unsupported botanical Blood ABI");
   const mem = blood.memory;
   const noise = mem.alloc(NOISE.byteLength),
     palette = mem.alloc(PALETTE.byteLength),
@@ -178,6 +186,7 @@ function createBloodCompose({
     pixelBuffer = mem.buffer(),
     visibilityBuffer = mem.buffer(),
     drawBuffer = mem.buffer(),
+    emitters = mem.alloc(EMITTER_WORDS * 4),
     ramps = mem.alloc(128);
   const size = TILE_W * TILE_H;
   const resident = mem.resident<ReturnType<typeof engravedPlate>>(
@@ -204,6 +213,7 @@ function createBloodCompose({
       stamp = marks(Math.max(n, count) * 8);
     mem.u32(bed, n).set(ground);
     mem.u32(vis, n).fill(0);
+    mem.i32(emitters, EMITTER_WORDS).set((frame.emitters ?? NO_EMITTERS).words);
     mem.i32(light, 8).set(frame.light ?? ARCHIVAL_LIGHT);
     mem.i32(draw, cursor).set(words.subarray(0, cursor));
     if (frame.marks)
@@ -223,10 +233,10 @@ function createBloodCompose({
             i,
             ptr,
             size,
+            ptr + size * 4,
+            size,
             noise,
             NOISE.length,
-            light,
-            8,
             width,
             height,
             vis,
@@ -250,6 +260,8 @@ function createBloodCompose({
             8,
             palette,
             PALETTE.length,
+            emitters,
+            EMITTER_WORDS,
             width,
             height,
             pixels,
@@ -269,6 +281,8 @@ function createBloodCompose({
       8,
       palette,
       PALETTE.length,
+      emitters,
+      EMITTER_WORDS,
       stamp,
       count * 2,
       count,

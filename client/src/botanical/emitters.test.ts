@@ -1,0 +1,270 @@
+import { expect, test } from "bun:test";
+import { AURA_KINDS } from "../data/flower-enums.ts";
+import { dischargeFlash, dischargeSlots, PRISM_INKS } from "./auraLight.ts";
+import { composeFrame, composeReference } from "./canvasPress.ts";
+import {
+  emitGround,
+  emitInk,
+  emitPlant,
+  NO_EMITTERS,
+  packEmitters,
+  plantCasts,
+  PLANT_KEY,
+} from "./emitters.ts";
+import { PALETTE } from "./inks.ts";
+import { getKernels, loadKernels } from "./kernels.ts";
+import { mixInk } from "./lighting.ts";
+import { expandInstances, type Instance } from "./placement.ts";
+import { PlateCache } from "./plates.ts";
+import { parsePlantTraits } from "./traits.ts";
+
+const view = { width: 384, height: 320 };
+const soil = 0xff775533,
+  ground = new Uint32Array(view.width * view.height).fill(soil);
+const traits = parsePlantTraits("name: Rose", 43);
+const [rose] = expandInstances(
+  [{ id: "rose", x: 192, y: 225, traits }],
+  new PlateCache(),
+);
+function flower(aura = "", footX = 192): Instance {
+  return { ...rose!, footX, ambience: { ...traits.ambience, aura } };
+}
+function render(
+  instances: Instance[],
+  emitters = packEmitters(instances, 2.1),
+  compose = composeReference,
+) {
+  const pixels = new Uint32Array(ground.length),
+    visibility = new Uint32Array(ground.length);
+  compose(pixels, visibility, view, ground, [], {
+    instances,
+    emitters,
+    time: 2.1,
+  });
+  return { pixels, visibility };
+}
+function center(visibility: Uint32Array) {
+  let total = 0,
+    count = 0;
+  visibility.forEach((v, i) => {
+    if (v < PLANT_KEY && v & 2) {
+      total += i % view.width;
+      count++;
+    }
+  });
+  expect(count).toBeGreaterThan(50);
+  return total / count;
+}
+
+test("selection glow cannot project, and the archival shadow still darkens soil exactly once", () => {
+  const p = { ...flower(), glow: 1 };
+  expect(packEmitters([p], 4)).toBe(NO_EMITTERS);
+  const { pixels, visibility } = render([p, p]);
+  expect(visibility.includes(PLANT_KEY + 1)).toBeTrue();
+  expect(visibility.includes(1)).toBeTrue();
+  expect(
+    pixels.every(
+      (c, i) => visibility[i] !== 1 || c === mixInk(soil, PALETTE[6]!, 168),
+    ),
+  ).toBeTrue();
+});
+test("Solar lights the facing edge and casts the silhouette away from its source", () => {
+  const E = packEmitters([flower("Solar", 100)], 0).words;
+  function edge(face: number) {
+    const out = { key: 0, shade: 0, tint: 0 };
+    emitPlant(out, 192, E[9]!, 225, 0, face, 15, 4, 0, 0, 1, E);
+    return out;
+  }
+  expect(edge(8).key).toBeGreaterThan(edge(0).key);
+  expect(edge(0).shade).toBeGreaterThan(edge(8).shade);
+  const right = center(render([flower("Solar", 100), flower()]).visibility),
+    left = center(render([flower("Solar", 284), flower()]).visibility);
+  expect(right).toBeGreaterThan(220);
+  expect(left).toBeLessThan(164);
+  expect(Math.abs(right + left - 384)).toBeLessThan(30);
+});
+test("second and third casts fade to zero at a swap without changing the dominant cast", () => {
+  function casts(x: number) {
+    const E = packEmitters(
+      [flower("Solar", 158), flower("Moonlight", 100), flower("Moonlight", x)],
+      0,
+    );
+    return plantCasts(3, 192, 225, undefined, E);
+  }
+  const before = casts(283),
+    tie = casts(284),
+    after = casts(285);
+  const density = (word: number) => (word >> 16) & 255;
+  expect(density(tie[1]!)).toBeGreaterThan(50);
+  expect(density(tie[2]!)).toBe(0);
+  expect(before[2]! >> 24).not.toBe(after[2]! >> 24);
+  for (const side of [before, after]) {
+    expect(density(side[2]!)).toBeLessThan(4);
+    expect(Math.abs(density(side[1]!) - density(tie[1]!))).toBeLessThan(4);
+  }
+});
+test("Rainbow can light soil shadowed by Solar without leaking Solar through it", () => {
+  const instances = [flower("Solar", 122), flower("Rainbow", 250), flower()];
+  const { visibility, pixels } = render(instances);
+  const dark = mixInk(soil, PALETTE[6]!, 168);
+  expect(pixels.some((c, i) => visibility[i] === 2 && c !== dark)).toBeTrue();
+  expect(emitGround(dark, 192, 225, 6, packEmitters(instances, 0).words)).toBe(
+    dark,
+  );
+});
+test("Rainbow cycles through exactly five spectral inks and prismatic edges focus their light", () => {
+  const E = packEmitters([flower("Rainbow")], 0).words;
+  const inks = new Set<number>();
+  for (let dx = -160; dx <= 160; dx++)
+    inks.add(emitInk(E, 8, dx, 1 + Math.abs(dx - 60), 150, 0));
+  for (let dy = -160; dy <= 160; dy++) inks.add(emitInk(E, 8, 10, dy, 150, 0));
+  expect(inks).toEqual(new Set(PRISM_INKS));
+  const instances = [flower("Prismatic", 110), flower()],
+    { visibility, pixels } = render(instances);
+  const prism = packEmitters(instances, 2.1).words;
+  expect(
+    pixels.some(
+      (c, i) =>
+        visibility[i] === 512 &&
+        c !== emitGround(soil, i % 384, Math.floor(i / 384), 0, prism) &&
+        c !== soil,
+    ),
+  ).toBeTrue();
+});
+test("projected light changes the plant but preserves every archival outline", () => {
+  const instances = [flower("Solar", 102), flower()];
+  const base = render(instances, NO_EMITTERS),
+    lit = render(instances);
+  let outlines = 0,
+    changed = 0;
+  for (const [i, c] of base.pixels.entries())
+    if (base.visibility[i] === PLANT_KEY + 1) {
+      if (c === PALETTE[6]) {
+        outlines++;
+        expect(lit.pixels[i]).toBe(c);
+      } else if (lit.pixels[i] !== c) changed++;
+    }
+  expect(outlines).toBeGreaterThan(10);
+  expect(changed).toBeGreaterThan(100);
+});
+test("moving a source refreshes unoccluded soil and the receiver's shadow", () => {
+  const a = render([flower("Solar", 100), flower()]),
+    b = render([flower("Solar", 280), flower()]);
+  expect(
+    a.pixels.some(
+      (c, i) => !a.visibility[i] && !b.visibility[i] && c !== b.pixels[i],
+    ),
+  ).toBeTrue();
+  expect(
+    a.visibility.some((v, i) => v === 2 && b.visibility[i] === 0),
+  ).toBeTrue();
+});
+test("ABI 2 is rejected even when all kernel exports exist", async () => {
+  const blood = getKernels().blood;
+  if (!blood) throw new Error("Missing Blood preload");
+  const fallback = await loadKernels(async () => ({
+    ...blood,
+    bk_abi: () => 2,
+  }));
+  expect(fallback).toEqual({});
+  expect(getKernels().blood).toBe(blood);
+});
+test("all aura modes match the Blood compositor byte for byte", () => {
+  expect(getKernels().compose).toBeFunction();
+  for (const kind of AURA_KINDS) {
+    const instances = [flower(kind, 115), flower()],
+      emitters = packEmitters(instances, 2.1);
+    expect(emitters.words[0], kind).toBe(1);
+    expect(render(instances, emitters, composeFrame), kind).toEqual(
+      render(instances, emitters),
+    );
+  }
+});
+test("eight-emitter CPU frame stays bounded and ignores animated flicker when picking winners", () => {
+  const instances = Array.from({ length: 9 }, (_, i) => ({
+    ...flower(i === 0 ? "Flame" : "Moonlight", 48 + 36 * i),
+    seed: 100 - i,
+  }));
+  const emitters = packEmitters(instances, 0);
+  expect(emitters.words.byteLength).toBe(288);
+  expect(emitters.words[0]).toBe(8);
+  expect([...emitters.owners]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(packEmitters(instances, 3.8).owners).toEqual(emitters.owners);
+  const selected = instances.slice(1).map(p => ({ ...p, seed: 43 }));
+  const E = packEmitters(selected, 0);
+  render(selected, E);
+  const samples = Array.from({ length: 5 }, () => {
+    const start = performance.now();
+    render(selected, E);
+    return performance.now() - start;
+  }).sort((a, b) => a - b);
+  console.info(`8 emitters, 384x320 TS median: ${samples[2]!.toFixed(2)} ms`);
+  expect(samples[2]!).toBeLessThan(100);
+});
+test("discharges fade, respect reduced motion and keep a scene below three flashes per second", () => {
+  const p = flower("Electric"),
+    storm = flower("Storm");
+  const instances = [
+    p,
+    {
+      ...storm,
+      seed: 48,
+      plate: new PlateCache().plant(parsePlantTraits("name: Iris", 48)).plate,
+    },
+  ];
+  let previous = -1,
+    peaks = 0,
+    wasBright = false;
+  for (let frame = 0; frame < 1200; frame++) {
+    const time = frame / 60,
+      slots = dischargeSlots(p.seed, time * 0.6, false),
+      flash = dischargeFlash(time, p.seed, 0.6);
+    if (slots.some(s => s.active)) expect(flash).toBe(255);
+    else if (slots.some(s => s.afterglow)) {
+      const age = Math.min(...slots.map(s => s.age));
+      if (age > 0.21 && age < 0.23) expect(flash).toBeWithin(114, 142);
+      if (age > 0.3) expect(flash).toBeLessThan(26);
+    } else expect(flash).toBe(0);
+    const E = packEmitters(instances, time).words,
+      bright = E[13] === 250 || E[21] === 250;
+    if (bright && !wasBright) {
+      expect(time - previous).toBeGreaterThan(0.48);
+      previous = time;
+      peaks++;
+    }
+    wasBright = bright;
+  }
+  expect(peaks).toBeGreaterThan(2);
+  const reduced = packEmitters(instances, 3, 0, 0, true).words;
+  expect([reduced[1], reduced[13], reduced[21]]).toEqual([0, 60, 40]);
+});
+test("pattern-only bioluminescence glows and merged effects override only populated channels", () => {
+  const edited = parsePlantTraits(
+    `aura: {kind: Solar}
+ornamentation:
+  bioluminescence: {pattern: Whole}
+  particles: [{kind: Sparkle}]
+  iridescence: {intensity: 0.8}`,
+    12,
+  );
+  expect(edited.ambience.bioIntensity).toBe(0.65);
+  const [, plant] = expandInstances(
+    [{ id: "bouquet", x: 100, y: 200, traits: edited, constituents: [traits] }],
+    new PlateCache(),
+  );
+  expect(plant!.ambience).toMatchObject({
+    aura: "Solar",
+    bioPattern: "Whole",
+    bioIntensity: 0.65,
+    particles: ["Sparkle"],
+    iridescence: 0.8,
+  });
+  const bio = {
+    ...flower(),
+    pulse: 1,
+    ambience: { ...edited.ambience, aura: "" },
+  };
+  const E = packEmitters([bio], 0).words;
+  expect(E[13]).toBe(150);
+  expect(E[12]! >>> 0).toBe(edited.ambience.bioColor);
+});

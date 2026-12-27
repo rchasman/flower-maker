@@ -1,3 +1,11 @@
+import {
+  emitGround,
+  emitPlant,
+  NO_EMITTERS,
+  plantCasts,
+  PLANT_KEY,
+  type Incident,
+} from "./projection.ts";
 import { ROOT_X, ROOT_Y, TILE_H, TILE_W, type Plate } from "./bake.ts";
 import { auraPlantLight, NO_AURA_LIGHT } from "./auraLight.ts";
 import { getKernels } from "./bloodWasm.ts";
@@ -10,7 +18,7 @@ import {
   mixInk,
   type LightUniform,
 } from "./lighting.ts";
-import { grainAt, NOISE } from "./noise.ts";
+import { grainAt, noiseByte } from "./noise.ts";
 import { instanceBounds, materialAt, type Instance } from "./placement.ts";
 import { clamp, smooth, tau } from "./raster.ts";
 import { swayOffset } from "./wind.ts";
@@ -411,6 +419,11 @@ function resolve(
   grain: number,
   light: LightUniform,
   effects: ReturnType<typeof plantEffects>,
+  incident: Incident,
+  footY: number,
+  u: number,
+  receiver: number,
+  E: Int32Array,
 ) {
   const organ = (m >>> 12) & 15,
     ramp = (m >>> 8) & 7;
@@ -442,18 +455,41 @@ function resolve(
   const gain = waveFloor + ((wave * (256 - waveFloor)) >> 7);
   let e = active ? ((((f & 255) * pulse) >> 8) * gain) >> 8 : 0;
   e = Math.min(255, (e + (grain >> 3)) & ~31);
-  const delta =
+  const delta0 =
     lightToneDelta(light[0]!, x, y, organ, ramp, rim, light) -
     glow * 3 +
     ((auraDim * (15 - edge)) >> 3) -
     ((rimLight * auraLift) >> 7) +
     (active ? (pulse * 72) >> 8 : 0) -
     ((e * 300) >> 8);
+  const outlined = (m & 4) !== 0 && delta0 >= 0;
+  if (receiver)
+    emitPlant(
+      incident,
+      x,
+      y,
+      footY,
+      u,
+      face,
+      edge,
+      organ,
+      grain,
+      receiver & 255,
+      receiver >> 8,
+      E,
+    );
+  const { key, shade, tint } = incident;
+  const delta = delta0 + ((shade * 220) >> 8) - ((key * 300) >> 8);
   const step =
     delta === 0 ? m & 3 : clamp(((m >> 16) + 3 * delta + 1023) >> 10, 0, 3);
-  const c = m & 4 && delta >= 0 ? PALETTE[6]! : plate.ramps[4 * ramp + step]!;
+  const c = outlined ? PALETTE[6]! : plate.ramps[4 * ramp + step]!;
   let ink = plantLight(c, x, y, organ, ramp, rim, grain, light);
   if (rimLight) ink = mixInk(ink, auraInk, (rimLight * 176) >> 8);
+  if (key && !outlined) {
+    let w = Math.min(128, (key * (40 + 24 * (3 - step) + 2 * edge)) >> 8);
+    if (grain >= key) w >>= 1;
+    ink = mixInk(ink, tint, w);
+  }
   if (strength && organ === 4) {
     const film = (((f >>> 16) & 255) + phase + (grain >> 4)) & 255;
     const index = film >> 6;
@@ -472,54 +508,49 @@ function resolve(
   if (e > 191) ink = mixInk(ink, bioCore, (e - 191) * 2);
   return ink;
 }
-// Match the raw noise bytes and signed integer division in press.wgsl.
-function noiseByte(x: number, y: number, seed: number) {
-  return NOISE[((x + seed) & 63) + 64 * ((y + (seed >>> 8)) & 63)]!;
-}
 function splatShadow(
-  pixels: Uint32Array,
   visibility: Uint32Array,
   view: PressView,
   p: Instance,
   plate: Plate,
-  light: LightUniform,
+  casts: number[],
   footX: number,
   footY: number,
 ) {
-  const { width, height } = view;
-  const { growth, seed } = p;
+  const { width, height } = view,
+    { growth, seed } = p;
   const alpha = Math.ceil(p.alpha * 256 - 0.5);
   const horizon = Math.max(Math.trunc((height * 34) / 100), footY - 3);
-  let shX = 56,
-    shY = 22;
-  if (light[0] === 3) {
-    const dx = footX - light[2]!,
-      dy = footY - light[3]!;
-    const dist = Math.max(24, Math.abs(dx) + Math.abs(dy));
-    shX = clamp(Math.trunc((dx * 85) / dist), -85, 85);
-    shY = clamp(14 + Math.trunc((dy * 32) / dist), 6, 38);
-  } else if (light[0] === 5) {
-    shX = -72;
-    shY = 26;
-  }
   const { left, top, right, bottom } = instanceBounds(p);
-  for (let v = top; v < bottom; v++) {
-    const up = Math.max(0, -v);
-    const y = footY + Math.trunc((up * shY) / 100);
-    if (y < horizon || y >= height) continue;
-    const x0 =
-      footX +
-      swayOffset(p.bend, plate.reach * growth, -v) +
-      Math.trunc((up * shX) / 100);
-    const qy = ROOT_Y + Math.floor(v / growth + 0.5);
-    for (let u = Math.max(left, -x0); u < Math.min(right, width - x0); u++) {
-      const x = x0 + u,
-        index = y * width + x;
-      if (visibility[index] || noiseByte(x, y, 0x54ad) >= 142) continue;
-      const qx = ROOT_X + Math.floor(u / growth + 0.5);
-      if (materialAt(plate, qx, qy) && noiseByte(qx, qy, seed) < alpha) {
-        visibility[index] = 1;
-        pixels[index] = mixInk(pixels[index]!, PALETTE[6]!, 168);
+  const { words, fields } = engravedPlate(plate, seed, p.ambience?.bioPattern);
+  for (let slot = 0; slot < 3; slot++) {
+    const word = casts[slot]!,
+      density = (word >> 16) & 255;
+    if (!density) continue;
+    const shX = (word & 255) - 128,
+      shY = (word >> 8) & 255,
+      bit = (word >> 24) & 15,
+      spectral = word >> 28;
+    for (let v = top; v < bottom; v++) {
+      const up = Math.max(0, -v);
+      const y = footY + Math.trunc((up * shY) / 100);
+      if (y < horizon || y >= height) continue;
+      const x0 =
+        footX +
+        swayOffset(p.bend, plate.reach * growth, -v) +
+        Math.trunc((up * shX) / 100);
+      const qy = ROOT_Y + Math.floor(v / growth + 0.5);
+      for (let u = Math.max(left, -x0); u < Math.min(right, width - x0); u++) {
+        const x = x0 + u,
+          index = y * width + x;
+        if (noiseByte(x, y, 0x54ad) >= density) continue;
+        const qx = ROOT_X + Math.floor(u / growth + 0.5);
+        const q = qy * TILE_W + qx;
+        if (words[q] && noiseByte(qx, qy, seed) < alpha) {
+          visibility[index] =
+            visibility[index]! |
+            (1 << (bit + (spectral && fields[q]! >>> 28 >= 8 ? 8 : 0)));
+        }
       }
     }
   }
@@ -545,21 +576,29 @@ export function composeReference(
   plates: readonly Plate[],
   frame: PressFrame,
 ) {
-  outPixels.set(ground);
+  const E = (frame.emitters ?? NO_EMITTERS).words,
+    receivers = new Int32Array(frame.instances.length);
   visibility.fill(0);
   const light = frame.light ?? ARCHIVAL_LIGHT;
   const { width, height } = view,
     sx = Math.round(frame.shakeX ?? 0),
     sy = Math.round(frame.shakeY ?? 0);
-  for (const p of frame.instances) {
+  for (const [i, p] of frame.instances.entries()) {
     if (p.growth <= 0 || p.alpha <= 0) continue;
+    const casts = plantCasts(
+      i,
+      p.footX + sx,
+      p.footY + sy,
+      light,
+      frame.emitters,
+    );
+    receivers[i] = casts[3]!;
     splatShadow(
-      outPixels,
       visibility,
       view,
       p,
       plates[p.tile] ?? p.plate,
-      light,
+      casts,
       p.footX + sx,
       p.footY + sy,
     );
@@ -570,6 +609,7 @@ export function composeReference(
       { growth, alpha, seed } = p;
     if (growth <= 0 || alpha <= 0) continue;
     const engraving = engravedPlate(plate, seed, p.ambience?.bioPattern);
+    const incident = { key: 0, shade: 0, tint: 0 };
     const effects = plantEffects(p, frame.light, frame.time);
     const { left, top, right, bottom } = instanceBounds(p);
     for (let v = top; v < bottom; v++) {
@@ -584,7 +624,7 @@ export function composeReference(
         const grain = grainAt(qx, qy, seed);
         if (grain >= alpha) continue;
         const index = y * width + x0 + u;
-        visibility[index] = i + 2;
+        visibility[index] = i + PLANT_KEY;
         outPixels[index] = resolve(
           m,
           engraving.fields[qy * TILE_W + qx]!,
@@ -594,23 +634,33 @@ export function composeReference(
           Math.floor(grain * 256),
           light,
           effects,
+          incident,
+          p.footY + sy,
+          u,
+          receivers[i]!,
+          E,
         );
       }
     }
   }
-  if (light[0]! >= 2)
-    for (let y = 0; y < height; y++)
-      for (let x = 0; x < width; x++) {
-        const index = y * width + x;
-        if (visibility[index]! <= 1)
-          outPixels[index] = groundLight(outPixels[index]!, x, y, light);
-      }
+  const horizon = Math.trunc((height * 34) / 100);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x,
+        key = visibility[index]!;
+      if (key >= PLANT_KEY) continue;
+      let c = ground[index]!;
+      if (key & 0x1ff) c = mixInk(c, PALETTE[6]!, 168);
+      if (light[0]! >= 2) c = groundLight(c, x, y, light);
+      if (y >= horizon && E[0]!) c = emitGround(c, x, y, key, E);
+      outPixels[index] = c;
+    }
   if (!frame.marks) return;
   const { count, words } = frame.marks;
   for (let i = 0; i < count * 2; i += 2) {
     const key = words[i]!,
       index = key & 0x7fffffff;
-    if (!(key & 0x80000000) || visibility[index]! <= 1)
+    if (!(key & 0x80000000) || visibility[index]! < PLANT_KEY)
       outPixels[index] = words[i + 1]!;
   }
 }

@@ -91,6 +91,7 @@ export function expandInstances(
       });
       continue;
     }
+    const edits = traits.ambience;
     const count = constituents.length,
       key = JSON.stringify([adornment, count, seed, scale]);
     let vessel: ReturnType<typeof bakeVesselPlates> | undefined;
@@ -109,14 +110,33 @@ export function expandInstances(
               : (i / (count - 1) - 0.5) * Math.min(74, 24 + count * 10);
         const size =
           scale * (row ? 0.93 : 1) * (1 - (0.04 * Math.abs(fan)) / 37);
+        const ambience = {
+          ...plant.ambience,
+          ...(edits.aura && {
+            aura: edits.aura,
+            auraColor: edits.auraColor,
+            auraRadius: edits.auraRadius,
+            auraSpeed: edits.auraSpeed,
+          }),
+          ...(edits.bioPattern && {
+            bioPattern: edits.bioPattern,
+            bioColor: edits.bioColor,
+            bioIntensity: edits.bioIntensity,
+          }),
+          ...(edits.particles.length && {
+            particles: edits.particles,
+            particleColors: edits.particleColors,
+          }),
+          iridescence: edits.iridescence || plant.ambience.iridescence,
+        };
         output.push({
           ...common,
-          ...cache.plant(plant, size, fan, true),
+          ...cache.plant({ ...plant, ambience }, size, fan, true),
           seed: plant.seed,
           footY: footY + roundFoot(mouthY * growth),
           bend: bend * (0.94 + 0.12 * ((plant.seed & 255) / 255)),
           part: row ? "front" : "rear",
-          ambience: plant.ambience,
+          ambience,
         });
       }
     output.push({ ...front, ...common, bend: 0, part: "vessel" });

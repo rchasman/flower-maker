@@ -237,7 +237,9 @@ export function parsePlantTraits(
     info = obj(spec.inflorescence);
   const repro = obj(spec.reproductive),
     stamens = rows(repro.stamens),
-    orn = obj(spec.ornamentation);
+    orn = obj(spec.ornamentation),
+    bio = obj(orn.bioluminescence),
+    bioPattern = text(bio.pattern);
   const leaves = rows(foliage.leaves),
     leaf = leaves[0] ?? {},
     variegation = obj(leaf.variegation);
@@ -501,12 +503,12 @@ export function parsePlantTraits(
         const c = color(p.color);
         return c ? packRgba(c.r, c.g, c.b) : ramps[8]!;
       }),
-      bioPattern: text(obj(orn.bioluminescence).pattern),
+      bioPattern,
       bioColor: (() => {
-        const c = color(obj(orn.bioluminescence).color);
+        const c = color(bio.color);
         return c ? packRgba(c.r, c.g, c.b) : PALETTE[13]!;
       })(),
-      bioIntensity: num(obj(orn.bioluminescence).intensity, 0),
+      bioIntensity: num(bio.intensity, bioPattern ? 0.65 : 0),
       iridescence: num(obj(orn.iridescence).intensity, 0),
       glow: Math.min(
         1,
