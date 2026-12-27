@@ -55,7 +55,6 @@ import type {
   ArrangementMeta,
 } from "../spacetime/arrangements.ts";
 import { gardenBed, setCanvasViewport } from "../spacetime/bridge.ts";
-import type { GardenAmbience } from "../sound/ambienceTypes.ts";
 import type { FlowerRenderData } from "../wasm/loop.ts";
 import { createGrowthLabels } from "./growthLabels.ts";
 
@@ -76,7 +75,6 @@ export interface FlowerCanvasProps {
   selectedId: number | null;
   localGrowthSids?: ReadonlySet<number>;
   windSpeed?: number;
-  onAmbience?: (ambience: GardenAmbience) => void;
   lightMode?: LightMode;
   onBackgroundClick?: () => void;
   onFlowerClick?: (sid: number) => void;
@@ -144,7 +142,6 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   const cache = new PlateCache();
   const ecology = new GardenEcology();
   const debris: Debris[] = [];
-  let lastAmbienceAt = -Infinity;
   const plants = new Map<number, Plant>();
   const dying = new Map<number, DyingPlant>();
   const arrangements = new Map<
@@ -912,10 +909,6 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     )
       draw(now);
     else last = now;
-    if (now - lastAmbienceAt >= 250) {
-      lastAmbienceAt = now;
-      props().onAmbience?.(ecology.ambience(props().windSpeed ?? 0.6));
-    }
   }
   animation = requestAnimationFrame(tick);
   return {

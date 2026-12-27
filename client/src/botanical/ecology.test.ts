@@ -111,11 +111,6 @@ test("bees enter from outside after stable demand and leave only beyond the edge
   expect(ecology.active).toBeTrue();
   for (let i = 21; i < 119; i++) frame(i);
   const bee = frame(119)[0]!;
-  expect(ecology.ambience(3)).toMatchObject({
-    wind: 1,
-    bees: 0.25,
-    blooms: 0.1,
-  });
   const lost = frame(120)[0]!;
   expect(Math.hypot(bee.x - lost.x, bee.y - lost.y)).toBeLessThan(10);
   for (let i = 121; i < 160; i++) expect(frame(i)).toHaveLength(1);

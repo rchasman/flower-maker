@@ -428,7 +428,6 @@
 @layer controls {
   @media (max-width: 720px), (max-width: 1023px) and (max-height: 500px) {
     .field-bar .segmented__item,
-    .field-bar .field-bar__sound,
     .field-bar .btn--quiet {
       flex: none;
       padding-inline: var(--space-1);
