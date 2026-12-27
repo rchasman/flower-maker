@@ -20,14 +20,43 @@ describe("signedInLoadStage", () => {
     ).toBe("session");
   });
 
-  test("leaves an anonymous visitor on the ordinary landing", () => {
+  test("leaves a first-time anonymous visitor on the ordinary landing", () => {
     expect(
       signedInLoadStage({
         ...base,
         isAuthenticated: false,
+        returningSession: false,
         state: "connecting",
       }),
     ).toBeNull();
+  });
+
+  test("greets a returning anonymous visitor while reconnecting", () => {
+    expect(
+      signedInLoadStage({
+        ...base,
+        isAuthenticated: false,
+        returningSession: true,
+        state: "connecting",
+      }),
+    ).toBe("connecting");
+    expect(
+      signedInLoadStage({
+        ...base,
+        isAuthenticated: false,
+        returningSession: true,
+        state: "connected",
+        claimPending: true,
+      }),
+    ).toBeNull();
+    expect(
+      signedInLoadStage({
+        ...base,
+        isAuthenticated: false,
+        returningSession: true,
+        state: "error",
+      }),
+    ).toBe("error");
   });
 
   test("holds through the reconnect that swaps the anonymous token for OIDC", () => {

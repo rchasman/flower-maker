@@ -21,7 +21,7 @@ export function SignedInLoader({ stage, greeting }: SignedInLoaderProps) {
       <p className="invitation__greeting serif">
         {greeting ? `Welcome back, ${greeting}` : "Welcome back"}
       </p>
-      <h1>Opening your garden.</h1>
+      <h1>Logging you in.</h1>
       <div
         className="invitation__progress"
         data-failed={failed}

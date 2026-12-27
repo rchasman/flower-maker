@@ -13,7 +13,15 @@ interface LandingProps {
 const MAX_NAME_LENGTH = 32;
 
 export function Landing({ children }: LandingProps) {
-  const { state, conn, myUser, authRestoring, claimPending } = useSession();
+  const {
+    state,
+    conn,
+    myUser,
+    authRestoring,
+    returningSession,
+    savedName,
+    claimPending,
+  } = useSession();
   const auth = useAuth();
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -22,6 +30,7 @@ export function Landing({ children }: LandingProps) {
   const loadStage = signedInLoadStage({
     authRestoring,
     isAuthenticated: auth.isAuthenticated,
+    returningSession,
     state,
     claimPending,
   });
@@ -113,7 +122,7 @@ export function Landing({ children }: LandingProps) {
         <AssemblyLineCanvas />
         <header className="landing__header">
           <span className="wordmark">flower-maker</span>
-          {!loadStage && !auth.isAuthenticated && (
+          {!loadStage && !auth.isAuthenticated && gate === "entry" && (
             <button
               type="button"
               className="btn btn--quiet"
@@ -126,7 +135,7 @@ export function Landing({ children }: LandingProps) {
         {loadStage ? (
           <SignedInLoader
             stage={loadStage}
-            greeting={oidcGreeting(auth.user)}
+            greeting={oidcGreeting(auth.user) ?? savedName}
           />
         ) : (
           <section className="invitation">
