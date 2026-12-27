@@ -1,7 +1,10 @@
 import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
 import { isRecord, parseSpec } from "../lib/utils.ts";
 import { useSession } from "../session/SessionProvider.tsx";
-import type { ArrangementMeta } from "../spacetime/arrangements.ts";
+import {
+  levelForCount,
+  type ArrangementMeta,
+} from "../spacetime/arrangements.ts";
 import type { FlowerSession, FlowerPartOverride } from "../spacetime/types.ts";
 import {
   ConstituentList,
@@ -96,7 +99,11 @@ export function SpecimenPanel({
         <div>
           <dt>Arrangement</dt>
           <dd className="mono">
-            {arrangementLevelLabel(session.arrangementLevel)}
+            {arrangementLevelLabel(
+              session.flowerCount > 0
+                ? levelForCount(session.flowerCount)
+                : session.arrangementLevel,
+            )}
           </dd>
         </div>
         <div>

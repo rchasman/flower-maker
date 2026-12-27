@@ -37,19 +37,20 @@ export function bouquet(
   });
   const rung = containerForCount(flowers.length);
   const style = meta?.adornment_spec;
-  const adornment =
-    style && rung
-      ? {
-          ...style,
-          container: { ...style.container, type: rung.container },
-          base:
-            rung.base === "none"
-              ? style.base
-              : {
-                  type: rung.base,
-                  color: style.base?.color ?? style.container.color,
-                },
-        }
-      : style;
-  return { constituents, adornment };
+  let adornment = style;
+  if (style && rung) {
+    const base =
+      rung.base === "none"
+        ? style.base
+        : {
+            type: rung.base,
+            color: style.base?.color ?? style.container.color,
+          };
+    adornment = {
+      ...style,
+      container: { ...style.container, type: rung.container },
+      base,
+    };
+  }
+  return { constituents, adornment, composition: meta?.composition };
 }

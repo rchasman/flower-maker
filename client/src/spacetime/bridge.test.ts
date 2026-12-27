@@ -7,9 +7,43 @@ import {
   gardenBed,
   sessionDeleteHandler,
   setCanvasViewport,
+  summarizeConstituents,
   toCanvasPosition,
   toServerPosition,
 } from "./bridge.ts";
+
+test("florist summaries keep malformed slots and cap the ordered list at 40 stems", () => {
+  const iris = `
+name: Copper Iris
+species: Iris fulva
+taxonomy: { family: Iridaceae }
+structure: { stem: { height: 0.88 } }
+petals:
+  layers:
+    - color:
+        stops: [{ position: 0, color: { r: 1, g: 0.4, b: 0.2, a: 1 } }]
+inflorescence: { kind: Spike, head_count: 3 }
+aura: { kind: Glow }
+`;
+  const stems = summarizeConstituents([
+    "name: [",
+    iris,
+    ...Array.from({ length: 40 }, () => "{}"),
+  ]);
+  expect(stems).toHaveLength(40);
+  expect(stems[0]).toEqual({ index: 0 });
+  expect(stems[1]).toEqual({
+    index: 1,
+    name: "Copper Iris",
+    species: "Iris fulva",
+    family: "Iridaceae",
+    color: { r: 1, g: 0.4, b: 0.2 },
+    height: 0.88,
+    form: "Spike",
+    head_count: 3,
+    aura: "Glow",
+  });
+});
 
 test("only a deleted own design wilts before simulation removal", () => {
   const owner = new Identity(1n);

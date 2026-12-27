@@ -1,6 +1,9 @@
 import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
 import { parseSpec } from "../lib/utils.ts";
-import type { ArrangementMeta } from "../spacetime/arrangements.ts";
+import {
+  levelForCount,
+  type ArrangementMeta,
+} from "../spacetime/arrangements.ts";
 import type { FlowerSession, FlowerPartOverride } from "../spacetime/types.ts";
 import {
   ConstituentList,
@@ -55,7 +58,11 @@ export function StemsPanel({
               >
                 <span className="serif">{name}</span>
                 <span className="caption">
-                  {arrangementLevelLabel(session.arrangementLevel)}
+                  {arrangementLevelLabel(
+                    session.flowerCount > 0
+                      ? levelForCount(session.flowerCount)
+                      : session.arrangementLevel,
+                  )}
                   {session.flowerCount > 1 && `, ${session.flowerCount} stems`}
                 </span>
                 {namingSids.has(sid) && (
