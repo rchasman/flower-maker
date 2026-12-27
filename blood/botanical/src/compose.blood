@@ -3,7 +3,7 @@ namespace botanical
 // drawList.ts stores rounded growth samples as columns, then (row, sway)
 // pairs. The caller supplies this plant's plate slices, not the GPU atlas.
 priv struct PressPlant {
-    receiver: i32, foot_x: i32, foot_y: i32, seed: i32,
+    receiver: i32, foot_x: i32, foot_y: i32, ground_y: i32, seed: i32,
     left: i32, top: i32, cols: i32, rows: i32, lookup: u64,
     alpha: i32, glow: i32, effects: u32,
     bio_color: u32, bio_core: u32, aura_ink: u32, aura: u32,
@@ -11,9 +11,10 @@ priv struct PressPlant {
 
 @overflow(wrap)
 priv fn press_plant(draw: [i32], instance: u32) -> PressPlant {
-    let k = instance.to_u64() * 19
+    let k = instance.to_u64() * 20
     PressPlant {
-        receiver: draw[k + 18], foot_x: draw[k], foot_y: draw[k + 1], seed: draw[k + 3],
+        receiver: draw[k + 18], ground_y: draw[k + 19],
+        foot_x: draw[k], foot_y: draw[k + 1], seed: draw[k + 3],
         left: draw[k + 4], top: draw[k + 5], cols: draw[k + 6], rows: draw[k + 7],
         lookup: draw[k + 8].to_u64(), alpha: draw[k + 9] & 65535, glow: draw[k + 9] >> 16,
         effects: draw[k + 10].to_u32(), bio_color: draw[k + 11].to_u32(),
@@ -57,7 +58,7 @@ pub fn compose_shadow(draw: [i32], instance: u32, words: [u32], fields: [u32], n
     let horizon = height.to_i32() * 34 / 100
     let writes = 0u32
     for slot in 0..3 {
-        let word = draw[instance.to_u64() * 19 + 15 + slot]
+        let word = draw[instance.to_u64() * 20 + 15 + slot]
         let density = (word >> 16) & 255
         if density == 0 { continue }
         let shear_x = (word & 255) - 128
@@ -65,8 +66,8 @@ pub fn compose_shadow(draw: [i32], instance: u32, words: [u32], fields: [u32], n
         let bit = (word >> 24) & 15
         let spectral = (word >> 28) != 0
         for row in 0..p.rows {
-            let up = std.num.max(0, -p.top - row)
-            let y = p.foot_y + up * shear_y / 100
+            let up = std.num.max(0, p.ground_y - p.foot_y - p.top - row)
+            let y = p.ground_y + up * shear_y / 100
             if y < horizon || y >= height.to_i32() { continue }
             let span = press_row(draw, p, row, up * shear_x / 100, width)
             if span.qy < 0 || span.qy >= PRESS_TILE_H { continue }
@@ -201,7 +202,7 @@ priv fn emit_plant(p: PressPlant, x: i32, y: i32, u: i32, face: i32, edge: i32, 
         let mode = (e[k + 5] >> 8) & 3
         let mine = (own >> i) & 1
         if mine != 0 && (organ >= 4 || mode == 3) { continue }
-        let depth = e[k + 3] - p.foot_y
+        let depth = e[k + 3] - p.ground_y
         let dz = 2 * depth
         let dx = e[k] - x
         let dy = e[k + 1] - y - depth

@@ -8,9 +8,11 @@ export const PLANT_KEY = 1 << 17;
 export interface EmitterSet {
   words: Int32Array;
   owners: Int32Array;
+  ownerIds: readonly string[];
 }
 export const NO_EMITTERS: EmitterSet = {
   words: new Int32Array(EMITTER_WORDS),
+  ownerIds: [],
   owners: new Int32Array(MAX_EMITTERS).fill(-1),
 };
 export const POINT = 0,
@@ -109,7 +111,7 @@ export function emitPlant(
   out: Incident,
   x: number,
   y: number,
-  footY: number,
+  groundY: number,
   u: number,
   face: number,
   edge: number,
@@ -136,7 +138,7 @@ export function emitPlant(
       mode = (params >> 8) & 3,
       mine = (own >> i) & 1;
     if (mine && (organ >= 4 || mode === SINK)) continue;
-    const depth = E[k + 3]! - footY,
+    const depth = E[k + 3]! - groundY,
       dz = 2 * depth,
       dx = E[k]! - x,
       dy = E[k + 1]! - y - depth;
@@ -200,8 +202,9 @@ function packed(
 // Receiver bytes: owner bit, active sources, then long-range sources.
 export function plantCasts(
   index: number,
+  id: string,
   footX: number,
-  footY: number,
+  groundY: number,
   light: LightUniform = ARCHIVAL_LIGHT,
   emitters: EmitterSet = NO_EMITTERS,
 ) {
@@ -209,7 +212,7 @@ export function plantCasts(
     shY = 22;
   if (light[0] === 3) {
     const dx = footX - light[2]!,
-      dy = footY - light[3]!,
+      dy = groundY - light[3]!,
       dist = Math.max(24, Math.abs(dx) + Math.abs(dy));
     shX = clamp(Math.trunc((dx * 85) / dist), -85, 85);
     shY = clamp(14 + Math.trunc((dy * 32) / dist), 6, 38);
@@ -237,12 +240,14 @@ export function plantCasts(
       params = E[k + 5]!,
       mode = (params >> 8) & 3;
     const dx = footX - E[k + 2]!,
-      dz = 2 * (footY - E[k + 3]!),
+      dz = 2 * (groundY - E[k + 3]!),
       r2 = E[k + 6]!;
     if (dz * dz < r2) mask |= 1 << i;
-    if (emitters.owners[i] === index) {
-      own = 1 << i;
-      if (mode !== SINK) fill = params & 255;
+    const sameOwner =
+      emitters.ownerIds[i] === id || emitters.owners[i] === index;
+    if (sameOwner) {
+      if (emitters.owners[i] === index) own = 1 << i;
+      if (mode !== SINK) fill = Math.max(fill, params & 255);
       continue;
     }
     if (mode === SINK) continue;
@@ -256,7 +261,7 @@ export function plantCasts(
     inf[i] = f;
     sum += f;
     vx[i] = Math.trunc((dx * len) / dist);
-    vy[i] = dz >= 0 ? clamp(12 + t, 12, 48) : clamp(t - 10, -32, -10);
+    vy[i] = t >= 0 ? Math.min(48, 12 + t) : Math.max(-32, t - 10, 12 + 3 * t);
     if (f > a) {
       c = b;
       b = a;
