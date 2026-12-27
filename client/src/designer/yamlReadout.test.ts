@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import { outlineYaml, YamlReadout } from "./yamlReadout.ts";
+
+test("appends and edits emit only affected paths; missing paths retire", () => {
+  const view = new YamlReadout();
+  const source = `name: 'Queen''s Rose'
+species: Rosa
+taxonomy:
+  family: Rosaceae
+stem:
+  length: 1
+  width: 2`;
+  view.ingest(source, true);
+  view.step(0, true);
+  expect(view.title).toBe("Queen's Rose");
+  expect(view.rows.map(row => row.text)).toEqual([
+    "stem:",
+    "  length: 1",
+    "  width: 2",
+  ]);
+  const before = view.rows.map(row => row.id);
+  view.ingest(
+    source.replace("length: 1", "length: 3") + "\n  fuzz: soft",
+    true,
+  );
+  view.step(1, true);
+  expect(view.rows.map(row => row.text)).toEqual([
+    "stem:",
+    "  length: 3",
+    "  width: 2",
+    "  fuzz: soft",
+  ]);
+  expect(view.rows[1]?.id).not.toBe(before[1]);
+  expect(view.rows[2]?.id).toBe(before[2]);
+  view.ingest("stem:\n  width: 2", true);
+  expect(view.step(2, false)).toBe(true);
+  expect(view.rows.map(row => row.text)).toEqual(["stem:", "  width: 2"]);
+});
+
+test("indentless sequences, nested maps, scalar bodies and partial lines", () => {
+  const source = `colors:
+- red
+- blue
+layers:
+- count: 3
+  tint:
+    r: 1
+  notes: |-
+    fake: value
+- count: 5
+  story: >
+    - fake: entry
+stem: green`;
+  expect([...outlineYaml(source, false).keys()]).toEqual([
+    "colors.0",
+    "colors.1",
+    "layers.0.count",
+    "layers.0.tint.r",
+    "layers.1.count",
+  ]);
+  expect(outlineYaml(source, true).get("stem")?.text).toBe("stem: green");
+});
+
+test("scrolling always retains the first visible parent and at most eight lines", () => {
+  const view = new YamlReadout();
+  view.ingest(
+    "petals:\n" +
+      Array.from({ length: 20 }, (_, i) => `  p${i}: ${i}`).join("\n"),
+    true,
+  );
+  view.step(0, false);
+  for (let i = 1; i <= 20; i++) {
+    expect(view.step(i * 60, false)).toBe(true);
+    expect(view.rows[0]?.text).toBe("petals:");
+    expect(view.rows.length).toBeLessThanOrEqual(8);
+  }
+  expect(view.rows[1]?.text).toBe("  p13: 13");
+});
+
+test("drains a real 150-line rose snapshot, coalesces revisions and resets after idle", async () => {
+  const velvet = Bun.file(
+    new URL("../../.harness/specs/c-velvet-rose-ruffled.yaml", import.meta.url),
+  );
+  // The local harness is excluded from Git. Use the tracked rose on clean checkouts.
+  const fixture = (await velvet.exists())
+    ? velvet
+    : Bun.file(
+        new URL(
+          "../../../crates/flower-core/tests/fixtures/rosaceae.yaml",
+          import.meta.url,
+        ),
+      );
+  const lines = (await fixture.text()).split("\n").slice(0, 150);
+  const view = new YamlReadout();
+  view.ingest(lines.join("\n"), true);
+  view.step(0, false);
+  let count = 0;
+  while (count < 150 && view.step((count + 1) * 60, false)) count++;
+  expect(count).toBeGreaterThan(100);
+  expect(view.rows.at(-1)?.text.trim()).toBe(lines[149]!.trim());
+  expect(view.step(10000, true)).toBe(false);
+  for (const value of [2, 3, 4])
+    view.ingest(`${lines.join("\n")}\nsize: ${value}`, true);
+  expect(view.step(11000, false)).toBe(false);
+  expect(view.step(11500, false)).toBe(false);
+  expect(view.step(11560, false)).toBe(true);
+  expect(view.rows.at(-1)?.text).toBe("  size: 4");
+  expect(view.step(11620, false)).toBe(false);
+});
