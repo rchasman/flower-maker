@@ -37,12 +37,12 @@ test("the bundled Blood library has no host dependencies and matches its sources
   expect(stamp.bloodVersion).toStartWith("blood ");
 });
 
-test("preload installs ABI 4 once and its mixer matches the TS oracle", async () => {
+test("preload installs ABI 5 once and its mixer matches the TS oracle", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   await initKernels();
   expect(getKernels().blood).toBe(blood);
-  expect(blood.bk_abi()).toBe(4);
+  expect(blood.bk_abi()).toBe(5);
   for (let i = 0; i < 256; i++) {
     const c = hash(i + 1),
       ink = hash(i + 257),
@@ -132,6 +132,7 @@ function scene() {
       tile: i,
       footX: 60 + i * 90,
       footY: 230 + 7 * i,
+      groundY: 230 + 7 * i,
       bend: 4.6 - i * 5,
       growth: 0.82 + i * 0.07,
       alpha: 0.68 + i * 0.1,
@@ -210,7 +211,7 @@ test("Blood marks clear slots, retain earlier frames and preserve TS ordering fo
           particles: [...PARTICLE_KINDS, "Mist"],
         },
       },
-      { ...q, footY: 205 },
+      { ...q, footY: 205, groundY: 205 },
     ];
     const options = {
       light,
@@ -231,12 +232,25 @@ test("Blood marks clear slots, retain earlier frames and preserve TS ordering fo
   }
 });
 
+test("ABI 4 is rejected even when all kernel exports exist", async () => {
+  const blood = getKernels().blood;
+  if (!blood) throw new Error("Missing Blood preload");
+  const fallback = await loadKernels(async () => ({
+    ...blood,
+    bk_abi: () => 4,
+  }));
+  expect(fallback).toEqual({});
+  const pixels = reference(() => render(scene(), "lantern"), fallback);
+  expect(pixels).toEqual(render(scene(), "lantern"));
+  expect(getKernels().blood).toBe(blood);
+});
+
 test("blocked WASM renders the same frame with the TS fallback", async () => {
   const fallback = await loadKernels(() =>
     Promise.reject(new Error("blocked")),
   );
   expect(fallback).toEqual({});
-  expect(getKernels().blood?.bk_abi()).toBe(4);
+  expect(getKernels().blood?.bk_abi()).toBe(5);
   const expected = reference(() => render(scene(), "lantern"), fallback);
   expect(expected.visibility.includes(PLANT_KEY + 1)).toBeTrue();
   expect(render(scene(), "lantern")).toEqual(expected);
@@ -253,8 +267,8 @@ async function compareGardenFrames(webgpu: boolean) {
   const traits = await import("./traits.ts");
   await kernels.initKernels();
   const { blood, compose } = kernels.getKernels();
-  if (!compose || blood?.bk_abi() !== 4)
-    throw new Error("Expected Blood ABI 4");
+  if (!compose || blood?.bk_abi() !== 5)
+    throw new Error("Expected Blood ABI 5");
   const press = webgpu
     ? await (await import("./webgpuPress.ts")).tryCreateWebGpuPress()
     : null;
@@ -287,7 +301,7 @@ async function compareGardenFrames(webgpu: boolean) {
     ],
     new plates.PlateCache(),
   )[0]!;
-  const scenes = [
+  const kindsByScene = [
     ["", ""],
     ["Solar", "Void", ""],
     ["Solar", ""],
@@ -303,17 +317,50 @@ async function compareGardenFrames(webgpu: boolean) {
       "",
     ],
   ];
-  let frames = 0;
-  for (const kinds of scenes) {
-    const instances = kinds.map((aura, i) => ({
+  const scenes: Instance[][] = kindsByScene.map(kinds =>
+    kinds.map((aura, i) => ({
       ...rose,
+      id: `plant-${i}`,
       tile: i,
       footX: [200, 260][i] ?? 30 + (i - 2) * 68,
       footY: [260, 180][i] ?? 155 + (i % 3) * 60,
+      groundY: [260, 180][i] ?? 155 + (i % 3) * 60,
       growth: i > 1 ? 0.54 + i * 0.05 : 1,
       alpha: i > 1 ? 0.81 : 1,
       ambience: { ...rose.ambience!, aura },
-    }));
+    })),
+  );
+  const stems = Array.from({ length: 13 }, (_, i) =>
+    traits.parsePlantTraits(
+      i === 2 ? "aura: {kind: Moonlight}" : "name: Rose",
+      100 + i,
+    ),
+  );
+  scenes.push(
+    placement.expandInstances(
+      [
+        {
+          id: "bouquet",
+          x: 24,
+          y: 250,
+          traits: traits.parsePlantTraits("name: Rose", 43),
+          constituents: stems,
+          bend: 6,
+          growth: 0.83,
+          alpha: 0.79,
+        },
+        ...["Rainbow", "Solar", "Void"].map((aura, i) => ({
+          id: aura,
+          x: [110, 190, 2][i]!,
+          y: [238, 280, 180][i]!,
+          traits: traits.parsePlantTraits(`aura: {kind: ${aura}}`, 200 + i),
+        })),
+      ],
+      new plates.PlateCache(),
+    ),
+  );
+  let frames = 0;
+  for (const instances of scenes) {
     for (const plant of instances) press?.upload(plant.tile, plant.plate);
     for (const mode of lighting.LIGHT_MODES) {
       const time = 2.1,
@@ -350,7 +397,7 @@ async function compareGardenFrames(webgpu: boolean) {
           (gpu && gpu[i] !== ts[i])
         )
           throw new Error(
-            `${mode} ${kinds.join(",")} at ${i}: TS ${ts[i]}, Blood ${wasm[i]}, GPU ${gpu?.[i]}`,
+            `${mode} ${instances.map(p => p.id).join(",")} at ${i}: TS ${ts[i]}, Blood ${wasm[i]}, GPU ${gpu?.[i]}`,
           );
       }
       frames++;
@@ -360,8 +407,8 @@ async function compareGardenFrames(webgpu: boolean) {
   return frames;
 }
 
-test("ABI 4 and TS agree on mixed emitters, signed shadows, shake and growth in every mode", async () => {
-  expect(await compareGardenFrames(false)).toBe(24);
+test("ABI 5 and TS agree on bouquets, mixed emitters, signed shadows, shake and growth in every mode", async () => {
+  expect(await compareGardenFrames(false)).toBe(30);
 });
 
 // WEBGPU_PARITY=1 bun test src/botanical/bloodWasm.test.ts (requires agent-browser)
@@ -399,7 +446,7 @@ if (process.env.WEBGPU_PARITY === "1") {
       const script = `(${compareGardenFrames.toString()})(true)`;
       const result =
         await Bun.$`agent-browser --session ${session} eval ${script}`.text();
-      expect(Number(result)).toBe(24);
+      expect(Number(result)).toBe(30);
     } finally {
       await Bun.$`agent-browser --session ${session} close`.quiet().nothrow();
       await server.close();
@@ -444,6 +491,7 @@ if (process.env.BLOOD_BENCH === "1") {
         seed: p.seed + i,
         footX: 80 + 150 * (i % 6),
         footY: 220 + 245 * Math.floor(i / 6),
+        groundY: 220 + 245 * Math.floor(i / 6),
         ambience: { ...p.ambience!, aura: AURA_KINDS[i % AURA_KINDS.length]! },
       }));
       return median(i => buildMarks(bed, plants, { time: i / 60 }));
@@ -482,8 +530,10 @@ if (process.env.BLOOD_BENCH === "1") {
     const source = flower("Rose");
     const instances = Array.from({ length: 8 }, (_, i) => ({
       ...source,
+      id: `solar-${i}`,
       footX: 90 + (i % 4) * 250,
       footY: 225 + 200 * (i >> 2),
+      groundY: 225 + 200 * (i >> 2),
       ambience: { ...source.ambience!, aura: "Solar" },
     }));
     const frame = { instances, emitters: packEmitters(instances, 0) };

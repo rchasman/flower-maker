@@ -2,7 +2,7 @@ namespace botanical
 
 test "cast shadows follow archival, lantern on either side, and eclipse shear" {
     // One sample 13 pixels up, at x = foot - 2 + 3 after row sway.
-    let draw = [15i32, 8, 7, -1, -2, -13, 1, 1, 19, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]
+    let draw = [15i32, 8, 7, -1, -2, -13, 1, 1, 20, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 3]
     let words = [8u32]
     let noise = [0u8; 4096]
     noise[4095] = 255
@@ -18,12 +18,13 @@ test "cast shadows follow archival, lantern on either side, and eclipse shear" {
 }
 
 test "shadow clips at soil horizon and unions overlapping casts and rejects noisy and dissolved samples" {
-    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 19, 128, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
+    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 20, 128, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 5, 0, 1, 2, 3, 4, 0, 0]
     let vis = [0u32; 100]
     let words = [8u32, 8, 8, 8, 0]
     let noise = [0u8; 4096]
     assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 0
     draw[1] = 6
+    draw[19] = 6
     vis[31] = 2
     noise[1711] = 142 // screen (2,6), seed 0x54ad
     noise[3] = 128
@@ -32,9 +33,9 @@ test "shadow clips at soil horizon and unions overlapping casts and rejects nois
 }
 
 test "plant at instance one replaces shadow and ties but not later plants" {
-    // The empty first header leaves the lookup table at word 38.
-    let draw = [0i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 1, 5, 0, -2, -1, 5, 1, 38, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // The empty first header leaves the lookup table at word 40.
+    let draw = [0i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 5, 0, -2, -1, 5, 1, 40, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
                 -1, 0, 1, 2, 3, 0, 1]
     let words = [8u32, 9, 10, 11]
     let fields = [0u32; 4]
@@ -50,7 +51,7 @@ test "plant at instance one replaces shadow and ties but not later plants" {
 }
 
 test "two plate rows use distinct sway and clip their left edge in both passes" {
-    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 19, 256, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 0, 1, 1, 1, 2, -1]
+    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 20, 256, 0, 0, 0, 0, 0, 0x8e96b8, 0, 0, 0, 3, 0, 1, 1, 1, 2, -1]
     let words = [0u32; 322]
     words[160] = 9
     words[161] = 10
@@ -71,8 +72,8 @@ test "two plate rows use distinct sway and clip their left edge in both passes" 
 // canvasPress.ts fixture: three petals and an outlined leaf at (0..3, 0),
 // engraved with seed 0 and Pulse. Colors below are composeFrame outputs.
 priv fn check_plant_inks(effects: u32, aura: u32, mode: i32, expected: [u32]) {
-    let draw = [80i32, 188, 7, 0, -80, -188, 4, 1, 19, 256, effects.to_i32(),
-                0xff295713u32.to_i32(), 0xff43633bu32.to_i32(), 0xffd8cfd0u32.to_i32(), aura.to_i32(), 0, 0, 0, 0,
+    let draw = [80i32, 188, 7, 0, -80, -188, 4, 1, 20, 256, effects.to_i32(),
+                0xff295713u32.to_i32(), 0xff43633bu32.to_i32(), 0xffd8cfd0u32.to_i32(), aura.to_i32(), 0, 0, 0, 0, 188,
                 0, 1, 2, 3, 0, 0]
     let words = [0x0867400bu32, 0xfe7b4008, 0x0437400a, 0x0a65200f]
     let fields = [0xf8a707d2u32, 0xf00100d2, 0xf09507d2, 0xf08a0e55]

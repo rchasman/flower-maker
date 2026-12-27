@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { AURA_KINDS } from "../data/flower-enums.ts";
 import { dischargeFlash, dischargeSlots, PRISM_INKS } from "./auraLight.ts";
-import { composeFrame, composeReference } from "./canvasPress.ts";
+import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
+import { packDrawList, PLANT_WORDS } from "./drawList.ts";
+import {
+  composeFrame,
+  composeReference,
+  engravedPlate,
+} from "./canvasPress.ts";
 import {
   emitGround,
   emitInk,
@@ -11,10 +17,12 @@ import {
   plantCasts,
   PLANT_KEY,
 } from "./emitters.ts";
+import { noiseByte } from "./noise.ts";
 import { PALETTE } from "./inks.ts";
-import { getKernels, loadKernels } from "./kernels.ts";
+import { getKernels } from "./kernels.ts";
 import { LIGHT_MODES, mixInk, packLightUniform } from "./lighting.ts";
-import { expandInstances, type Instance } from "./placement.ts";
+import { expandInstances, roundFoot, type Instance } from "./placement.ts";
+import { vesselLayout } from "./vessel.ts";
 import { PlateCache } from "./plates.ts";
 import { parsePlantTraits } from "./traits.ts";
 
@@ -27,7 +35,12 @@ const [rose] = expandInstances(
   new PlateCache(),
 );
 function flower(aura = "", footX = 192): Instance {
-  return { ...rose!, footX, ambience: { ...traits.ambience, aura } };
+  return {
+    ...rose!,
+    id: `${aura}:${footX}`,
+    footX,
+    ambience: { ...traits.ambience, aura },
+  };
 }
 function render(
   instances: Instance[],
@@ -57,7 +70,7 @@ function center(visibility: Uint32Array) {
 }
 
 test("no emitters preserve the original pixels in all six modes", () => {
-  expect(plantCasts(0, 192, 225)).toEqual([0x008e96b8, 0, 0, 0]);
+  expect(plantCasts(0, "receiver", 192, 225)).toEqual([0x008e96b8, 0, 0, 0]);
   // CRC32 of the pre-ABI-4 reference frames, in LIGHT_MODES order.
   const checksums = [
     1868479799, 871189902, 1609496001, 1494089879, 1186378161, 2905491847,
@@ -81,11 +94,11 @@ test("no emitters preserve the original pixels in all six modes", () => {
 });
 
 test("far Solar casts beyond its local light pool and grows continuously", () => {
-  const source = { ...flower("Solar", 60), footY: 200 };
+  const source = { ...flower("Solar", 60), footY: 200, groundY: 200 };
   let previous = [142, 0];
   for (let step = 0; step <= 256; step++) {
     const E = packEmitters([{ ...source, growth: step / 256 }], 0);
-    const casts = plantCasts(1, 410, 200, undefined, E);
+    const casts = plantCasts(1, "receiver", 410, 200, undefined, E);
     if (!step) expect(casts).toEqual([0x008e96b8, 0, 0, 0]);
     if (step === 256) expect(casts).toEqual([0, 0x01be8ceb, 0, 0x10100]);
     const densities = casts.slice(0, 2).map(word => (word >> 16) & 255);
@@ -96,12 +109,14 @@ test("far Solar casts beyond its local light pool and grows continuously", () =>
 });
 
 test("a foreground Solar projects backward but stops at the soil horizon", () => {
-  const source = { ...flower("Solar", 200), footY: 260 };
+  const source = { ...flower("Solar", 200), footY: 260, groundY: 260 };
   for (const footY of [180, 124]) {
-    const plants = [source, { ...flower("", 260), footY }];
+    const plants = [source, { ...flower("", 260), footY, groundY: footY }];
     const E = packEmitters(plants, 0);
     if (footY === 180)
-      expect(plantCasts(1, 260, footY, undefined, E)[1]).toBe(0x01be609c);
+      expect(plantCasts(1, "receiver", 260, footY, undefined, E)[1]).toBe(
+        0x01be609c,
+      );
     const { visibility } = render(plants, E);
     const horizon = Math.trunc(view.height * 0.34);
     const shadow = (key: number) => key < PLANT_KEY && (key & 2) !== 0;
@@ -123,7 +138,7 @@ test("three or eight equal Solars retain a dense shared cast on every receiver",
       0,
     );
     for (const x of [35, 155, 225, 350]) {
-      const casts = plantCasts(count, x, 225, undefined, E);
+      const casts = plantCasts(count, "receiver", x, 225, undefined, E);
       expect(
         casts.slice(0, 3).some(word => ((word >> 16) & 255) >= 100),
       ).toBeTrue();
@@ -139,7 +154,7 @@ test("Flame flicker and Storm flashes change live strength but not projected cas
     for (let frame = 0; frame < 600; frame++) {
       const E = packEmitters([source], frame / 60);
       live.add(E.words[13]! & 255);
-      casts.add(plantCasts(1, 192, 225, undefined, E).join());
+      casts.add(plantCasts(1, "receiver", 192, 225, undefined, E).join());
     }
     expect(live.size, kind).toBeGreaterThan(1);
     expect(casts.size, kind).toBe(1);
@@ -148,11 +163,11 @@ test("Flame flicker and Storm flashes change live strength but not projected cas
 
 test("Void dims distant plants and ramps open soil without steering shadows", () => {
   const instances = [
-    { ...flower("Void", 40), footY: 280 },
-    { ...flower("", 350), footY: 145 },
+    { ...flower("Void", 40), footY: 280, groundY: 280 },
+    { ...flower("", 350), footY: 145, groundY: 145 },
   ];
   const E = packEmitters(instances, 0);
-  const casts = plantCasts(1, 350, 145, undefined, E);
+  const casts = plantCasts(1, "receiver", 350, 145, undefined, E);
   expect(casts).toEqual([0x008e96b8, 0, 0, 0]);
   const out = { key: 0, shade: 0, tint: 0 };
   emitPlant(out, 350, 130, 145, 0, 0, 15, 4, 0, casts[3]!, E.words);
@@ -197,7 +212,7 @@ test("second and third casts fade to zero at a swap without changing the dominan
       [flower("Solar", 158), flower("Moonlight", 100), flower("Moonlight", x)],
       0,
     );
-    return plantCasts(3, 192, 225, undefined, E);
+    return plantCasts(3, "receiver", 192, 225, undefined, E);
   }
   const before = casts(282),
     tie = casts(284),
@@ -267,16 +282,6 @@ test("moving a source refreshes unoccluded soil and the receiver's shadow", () =
   expect(
     a.visibility.some((v, i) => v === 2 && b.visibility[i] === 0),
   ).toBeTrue();
-});
-test("ABI 3 is rejected even when all kernel exports exist", async () => {
-  const blood = getKernels().blood;
-  if (!blood) throw new Error("Missing Blood preload");
-  const fallback = await loadKernels(async () => ({
-    ...blood,
-    bk_abi: () => 3,
-  }));
-  expect(fallback).toEqual({});
-  expect(getKernels().blood).toBe(blood);
 });
 test("all aura modes match the Blood compositor byte for byte", () => {
   expect(getKernels().compose).toBeFunction();
@@ -378,4 +383,163 @@ ornamentation:
   const E = packEmitters([bio], 0).words;
   expect(E[13]).toBe(150 | (150 << 16));
   expect(E[12]! >>> 0).toBe(edited.ambience.bioColor);
+});
+
+function bouquet(growth = 1, glowing = false) {
+  const constituents = Array.from({ length: 13 }, (_, i) => ({
+    ...traits,
+    seed: 50 + i,
+    ambience: { ...traits.ambience, aura: glowing && i === 2 ? "Solar" : "" },
+  }));
+  return expandInstances(
+    [{ id: "vase", x: 192, y: 225, traits, growth, constituents }],
+    new PlateCache(),
+  );
+}
+
+test("all 15 bouquet parts share ground while the stem roots follow the growing mouth", () => {
+  const { mouthY } = vesselLayout(undefined, 13, 1);
+  for (const growth of [1, 0.63]) {
+    const parts = bouquet(growth);
+    expect(parts).toHaveLength(15);
+    for (const p of parts) {
+      expect(p.groundY).toBe(225);
+      const stem = p.part === "front" || p.part === "rear";
+      expect(p.footY).toBe(225 + (stem ? roundFoot(mouthY * growth) : 0));
+    }
+  }
+});
+
+function headers(instances: Instance[]) {
+  const emitters = packEmitters(instances, 0, 2.7, -1.8);
+  const { words } = packDrawList(
+    { instances, emitters, shakeX: 2.7, shakeY: -1.8 },
+    new Int32Array(),
+  );
+  return instances.map((_, i) =>
+    words.slice(i * PLANT_WORDS + 15, i * PLANT_WORDS + 20),
+  );
+}
+
+test("an external Solar between mouth and base gives every bouquet part identical casts", () => {
+  const parts = bouquet();
+  const y = Math.floor((parts[1]!.footY + 225) / 2);
+  const [first, ...others] = headers([
+    ...parts,
+    { ...flower("Solar", 70), footY: y, groundY: y },
+  ]).slice(0, 15);
+  expect(first![1]).not.toBe(0);
+  expect(first![4]).toBe(223);
+  for (const header of others) expect(header).toEqual(first!);
+});
+
+test("a bouquet light fills every part without self-casts and only masks its own stem", () => {
+  const parts = bouquet(1, true);
+  const casts = headers(parts);
+  expect(parts.filter(p => p.ambience?.aura === "Solar")).toHaveLength(1);
+  for (const [i, p] of parts.entries()) {
+    expect([...casts[i]!]).toEqual([
+      0x000f96b8,
+      0,
+      0,
+      p.ambience?.aura === "Solar" ? 257 : 256,
+      223,
+    ]);
+  }
+});
+
+test("bouquet emitters anchor at shaken ground but shine from the lifted crown", () => {
+  const parts = bouquet(0.63, true);
+  const E = packEmitters(parts, 0, 2.7, -1.8);
+  const p = parts.find(part => part.ambience?.aura === "Solar")!;
+  const { crownY } = engravedPlate(p.plate, p.seed, p.ambience?.bioPattern);
+  expect(E.words[11]).toBe(223);
+  expect(E.words[9]).toBe(
+    p.footY - 2 - Math.round((ROOT_Y - crownY) * p.growth),
+  );
+  expect(E.ownerIds).toEqual(["vase"]);
+});
+
+test("vertical shear stays continuous across the emitter ground plane", () => {
+  const E = packEmitters([flower("Solar", 96)], 0);
+  function shear(delta: number) {
+    const word = plantCasts(1, "receiver", 192, 225 + delta, undefined, E)[1]!;
+    return ((word >> 8) & 255) - 128;
+  }
+  // With dx = 96 these depths give t = 0, -1, -4, -10, -11, -12.
+  expect([0, -2, -6, -14, -16, -17].map(shear)).toEqual([
+    12, 9, 0, -18, -21, -22,
+  ]);
+  expect(shear(-180)).toBe(-32);
+  expect(shear(180)).toBe(48);
+  for (let d = -180; d < 180; d++)
+    expect(Math.abs(shear(d + 1) - shear(d))).toBeLessThanOrEqual(3);
+});
+
+function strip(v: number, lift = 40): Instance {
+  const p = flower();
+  const texels = new Uint32Array(p.plate.texels.length);
+  const y = ROOT_Y + v;
+  texels.fill(8, y * TILE_W + ROOT_X, y * TILE_W + ROOT_X + 32);
+  return {
+    ...p,
+    footY: 225 - lift,
+    bend: 8,
+    plate: {
+      ...p.plate,
+      reach: 20,
+      texels,
+      bounds: { minX: ROOT_X, maxX: ROOT_X + 31, minY: y, maxY: y },
+    },
+  };
+}
+function shadowPixels(instances: Instance[], source?: Instance) {
+  const visibility = new Uint32Array(ground.length);
+  const emitters = packEmitters(
+    source ? [...instances, source] : instances,
+    0,
+    2.6,
+    -1.7,
+  );
+  composeReference(
+    new Uint32Array(ground.length),
+    visibility,
+    view,
+    ground,
+    [],
+    { instances, emitters, shakeX: 2.6, shakeY: -1.7 },
+  );
+  const points: number[] = [];
+  visibility.forEach((key, i) => {
+    if (key && key < PLANT_KEY) points.push(i);
+  });
+  return points;
+}
+
+test("opaque strips project from shaken ground with signed shear, root sway and clamped lift", () => {
+  const source = { ...flower("Solar", 192), footY: 305, groundY: 305 };
+  for (const [p, x, y, light] of [
+    [strip(0), 217, 231, undefined],
+    [strip(-20), 236, 236, undefined],
+    [strip(3, 1), 195, 223, undefined],
+    [strip(0), 195, 211, source],
+  ] satisfies [Instance, number, number, Instance | undefined][]) {
+    const points = shadowPixels([p], light);
+    expect(points.length).toBeGreaterThan(8);
+    const expected = Array.from({ length: 32 }, (_, i) => x + i)
+      .filter(px => noiseByte(px, y, 0x54ad) < (light ? 190 : 142))
+      .map(px => y * view.width + px);
+    expect(points).toEqual(expected);
+  }
+});
+
+test("13 fully opaque stems with different seeds preserve one screen-space shadow mask", () => {
+  const p = strip(0);
+  const one = shadowPixels([p]);
+  expect(one.length).toBeGreaterThan(8);
+  expect(one.length).toBeLessThan(32);
+  expect(Math.floor(one[0]! / view.width)).toBe(231);
+  expect(
+    shadowPixels(Array.from({ length: 13 }, (_, seed) => ({ ...p, seed }))),
+  ).toEqual(one);
 });

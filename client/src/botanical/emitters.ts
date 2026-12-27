@@ -116,6 +116,7 @@ export function packEmitters(
     .sort((a, b) => a.index - b.index);
   const words = new Int32Array(EMITTER_WORDS),
     owners = new Int32Array(MAX_EMITTERS).fill(-1);
+  const ownerIds: string[] = [];
   words[0] = chosen.length;
   words[1] = reduced ? 0 : Math.floor(time * 24) & 255;
   words.set(PRISM_INKS, 2);
@@ -130,16 +131,17 @@ export function packEmitters(
       k = 8 + i * 8;
     const [base, radius, mode] = kind ? sources[kind] : [150, 136, POINT];
     const gx = p.footX + Math.round(shakeX),
-      gy = p.footY + Math.round(shakeY);
+      footY = p.footY + Math.round(shakeY),
+      groundY = p.groundY + Math.round(shakeY);
     const { crownX, crownY } = engravedPlate(plate, seed, a.bioPattern);
     const up = Math.round((ROOT_Y - crownY) * growth);
     words[k] =
       gx +
       Math.round((crownX - ROOT_X) * growth) +
       swayOffset(p.bend, plate.reach * growth, up);
-    words[k + 1] = gy - up;
+    words[k + 1] = footY - up;
     words[k + 2] = gx;
-    words[k + 3] = gy;
+    words[k + 3] = groundY;
     const light = auraPlantLight(a.aura, a.auraColor, seed, time, a.auraSpeed);
     words[k + 4] = kind ? light.ink : a.bioColor;
     let strength = base;
@@ -171,6 +173,7 @@ export function packEmitters(
     words[k + 6] = r * r;
     words[k + 7] = Math.trunc(16777216 / (r * r));
     owners[i] = index;
+    ownerIds.push(p.id);
   }
   const L = Math.min(56, T >> 2),
     K = Math.min(72, (dark * 3) >> 3),
@@ -179,5 +182,5 @@ export function packEmitters(
     W ? Math.trunc((L * (T ? sum / T : 0) + K * 4) / W) : 0;
   words[1] = words[1]! | (K << 8);
   words[7] = (W << 24) | (ch(B) << 16) | (ch(G) << 8) | ch(R);
-  return { words, owners };
+  return { words, owners, ownerIds };
 }

@@ -379,6 +379,7 @@ test("clipped, shaken, overlapping effects keep unique indices and preserve fore
     ...flower(aura, [...PARTICLE_KINDS]),
     footX: 3,
     footY: ROOT_Y - getSilhouette(plant.plate).crown.cy + 3,
+    groundY: ROOT_Y - getSilhouette(plant.plate).crown.cy + 3,
   }));
   const options = {
     time: 0.33,
@@ -401,6 +402,7 @@ test("benchmark warm buildMarks for 1, 8 and 24 aura plants", () => {
       seed: plant.seed + i,
       footX: 80 + 150 * (i % 6),
       footY: 220 + 245 * Math.floor(i / 6),
+      groundY: 220 + 245 * Math.floor(i / 6),
     }));
     const bed = { width: 960, height: 1000 };
     const samples: number[] = [];

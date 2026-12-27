@@ -10,7 +10,8 @@ import { clamp } from "./raster.ts";
 export interface Instance extends SlottedPlate {
   id: string;
   footX: number;
-  footY: number;
+  footY: number; // Plate root, lifted to the vase mouth for bouquet stems.
+  groundY: number; // Ground contact shared by all parts of a placement.
   bend: number;
   growth: number;
   seed: number;
@@ -74,6 +75,7 @@ export function expandInstances(
       id,
       footX,
       footY,
+      groundY: footY,
       growth,
       bend,
       seed,

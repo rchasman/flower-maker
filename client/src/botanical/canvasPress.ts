@@ -420,7 +420,7 @@ function resolve(
   light: LightUniform,
   effects: ReturnType<typeof plantEffects>,
   incident: Incident,
-  footY: number,
+  groundY: number,
   u: number,
   receiver: number,
   E: Int32Array,
@@ -464,7 +464,19 @@ function resolve(
     ((e * 300) >> 8);
   const outlined = (m & 4) !== 0 && delta0 >= 0;
   if (E[0]!)
-    emitPlant(incident, x, y, footY, u, face, edge, organ, grain, receiver, E);
+    emitPlant(
+      incident,
+      x,
+      y,
+      groundY,
+      u,
+      face,
+      edge,
+      organ,
+      grain,
+      receiver,
+      E,
+    );
   const { key, shade, tint } = incident;
   const delta = delta0 + ((shade * 220) >> 8) - ((key * 300) >> 8);
   const step =
@@ -502,11 +514,12 @@ function splatShadow(
   plate: Plate,
   casts: number[],
   footX: number,
-  footY: number,
+  groundY: number,
 ) {
   const { width, height } = view,
     { growth, seed } = p;
   const alpha = Math.ceil(p.alpha * 256 - 0.5);
+  const lift = p.groundY - p.footY;
   const horizon = Math.trunc((height * 34) / 100);
   const { left, top, right, bottom } = instanceBounds(p);
   const { words, fields } = engravedPlate(plate, seed, p.ambience?.bioPattern);
@@ -519,8 +532,8 @@ function splatShadow(
       bit = (word >> 24) & 15,
       spectral = word >> 28;
     for (let v = top; v < bottom; v++) {
-      const up = Math.max(0, -v);
-      const y = footY + Math.trunc((up * shY) / 100);
+      const up = Math.max(0, lift - v);
+      const y = groundY + Math.trunc((up * shY) / 100);
       if (y < horizon || y >= height) continue;
       const x0 =
         footX +
@@ -574,8 +587,9 @@ export function composeReference(
     if (p.growth <= 0 || p.alpha <= 0) continue;
     const casts = plantCasts(
       i,
+      p.id,
       p.footX + sx,
-      p.footY + sy,
+      p.groundY + sy,
       light,
       frame.emitters,
     );
@@ -587,7 +601,7 @@ export function composeReference(
       plates[p.tile] ?? p.plate,
       casts,
       p.footX + sx,
-      p.footY + sy,
+      p.groundY + sy,
     );
   }
   for (let i = 0; i < frame.instances.length; i++) {
@@ -622,7 +636,7 @@ export function composeReference(
           light,
           effects,
           incident,
-          p.footY + sy,
+          p.groundY + sy,
           u,
           receivers[i]!,
           E,

@@ -1,7 +1,7 @@
 struct Plant {
     foot: vec2i, tile: u32, seed: u32,
     origin: vec2i, size: vec2i, lookup: i32, thresholds: i32,
-    effects: u32, bioColor: u32, bioCore: u32, auraInk: u32, auraParams: u32, receiver: i32,
+    effects: u32, bioColor: u32, bioCore: u32, auraInk: u32, auraParams: u32, receiver: i32, groundY: i32,
 }
 struct Light {
     mode: i32, beamShift: i32, ptrX: i32, ptrY: i32,
@@ -21,14 +21,14 @@ struct Light {
 
 @group(0) @binding(11) var<uniform> emitters: array<vec4i, 18>;
 const PLANT_KEY = 131072u;
-const PLANT_WORDS = 19;
+const PLANT_WORDS = 20;
 fn ew(k: i32) -> i32 { return emitters[k >> 2u][k & 3]; }
 fn plantAt(index: u32) -> Plant {
     let k = i32(index)*PLANT_WORDS;
     return Plant(vec2i(plants[k],plants[k+1]), u32(plants[k+2]), u32(plants[k+3]),
         vec2i(plants[k+4],plants[k+5]), vec2i(plants[k+6],plants[k+7]),
         plants[k+8],plants[k+9],u32(plants[k+10]),u32(plants[k+11]),
-        u32(plants[k+12]),u32(plants[k+13]),u32(plants[k+14]),plants[k+18]);
+        u32(plants[k+12]),u32(plants[k+13]),u32(plants[k+14]),plants[k+18],plants[k+19]);
 }
 fn grainAt(q: vec2i, seed: u32) -> i32 {
     let p = vec2u(q) + vec2u(seed, seed >> 8u);
@@ -61,8 +61,8 @@ fn splatShadow(@builtin(global_invocation_id) id: vec3u) {
     let shear = vec2i((word & 255)-128,((word >> 8u) & 255)-128);
     // Invocation rows start at the bounding box, not the foot.
     let local = plant.origin + offset;
-    let up = max(0,-local.y);
-    let pixel = plant.foot + vec2i(local.x+sway(plant,offset.y),0) + (up*shear)/100;
+    let up = max(0, plant.groundY - plant.foot.y - local.y);
+    let pixel = vec2i(plant.foot.x + local.x + sway(plant, offset.y), plant.groundY) + (up * shear) / 100;
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(view.xy)) { return; }
     if pixel.y < i32(view.y)*34/100 { return; }
     if grainAt(pixel,0x54adu) < density && opaque(plant,offset) {
@@ -225,7 +225,7 @@ fn emitPlant(plant: Plant, pixel: vec2i, u: i32, face: i32, edge: i32, organ: u3
         let mode = (ew(k+5) >> 8u) & 3;
         let mine = (own >> u32(i)) & 1;
         if mine != 0 && (organ >= 4u || mode == 3) { continue; }
-        let depth = ew(k+3)-plant.foot.y;
+        let depth = ew(k+3)-plant.groundY;
         let dz = 2*depth;
         let dx = ew(k)-pixel.x;
         let dy = ew(k+1)-pixel.y-depth;

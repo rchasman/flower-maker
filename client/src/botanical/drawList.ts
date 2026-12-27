@@ -7,7 +7,7 @@ import { swayOffset } from "./wind.ts";
 
 // Plant headers precede all column indices and interleaved (row, sway) pairs.
 // Word offsets are shared by press.wgsl and the Blood compositor.
-export const PLANT_WORDS = 19;
+export const PLANT_WORDS = 20;
 
 export function packDrawList(
   frame: PressFrame,
@@ -66,8 +66,10 @@ export function packDrawList(
     words[k + 12] = bioCore;
     words[k + 13] = auraInk;
     words[k + 14] = auraParams;
+    const groundY = p.groundY + Math.round(shakeY);
+    words[k + 19] = groundY;
     words.set(
-      plantCasts(i, words[k]!, words[k + 1]!, frame.light, frame.emitters),
+      plantCasts(i, p.id, words[k]!, groundY, frame.light, frame.emitters),
       k + 15,
     );
     for (let u = left; u < right; u++)

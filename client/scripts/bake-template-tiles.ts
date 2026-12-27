@@ -86,6 +86,7 @@ function render(template: TemplateInfo) {
   const plate = bakePlant(traits, { scale: 1 });
   const { minX, maxX, minY, maxY } = plate.bounds;
   const growth = (size - 40) / Math.max(maxX - minX + 1, maxY - minY + 1);
+  const footY = Math.round(size / 2 + (ROOT_Y - (minY + maxY) / 2) * growth);
   const pixels = new Uint32Array(size * size);
   composeFrame(
     pixels,
@@ -102,7 +103,8 @@ function render(template: TemplateInfo) {
           part: "single",
           seed: traits.seed,
           footX: Math.round(size / 2 + (ROOT_X - (minX + maxX) / 2) * growth),
-          footY: Math.round(size / 2 + (ROOT_Y - (minY + maxY) / 2) * growth),
+          footY,
+          groundY: footY,
           growth,
           bend: 0,
           alpha: 1,
