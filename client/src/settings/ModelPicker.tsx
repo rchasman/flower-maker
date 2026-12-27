@@ -20,33 +20,54 @@ const MODELS: ModelConfig[] = [
     provider: "anthropic",
   },
   {
-    id: "claude-opus-5.6",
-    fullName: "anthropic/claude-opus-5.6",
+    id: "claude-opus-5.5",
+    fullName: "anthropic/claude-opus-5.5",
     provider: "anthropic",
   },
-  { id: "gpt-6.1-terra", fullName: "openai/gpt-6.1-terra", provider: "openai" },
+  { id: "gpt-oss-20b", fullName: "openai/gpt-oss-20b", provider: "openai" },
+  { id: "gpt-5.4-nano", fullName: "openai/gpt-5.4-nano", provider: "openai" },
+  { id: "gpt-5.4-mini", fullName: "openai/gpt-5.4-mini", provider: "openai" },
   { id: "gpt-6.2-sol", fullName: "openai/gpt-6.2-sol", provider: "openai" },
   { id: "gpt-6.3-astra", fullName: "openai/gpt-6.3-astra", provider: "openai" },
+  {
+    id: "gemini-3.5-flash-lite",
+    fullName: "google/gemini-3.5-flash-lite",
+    provider: "google",
+  },
+  {
+    id: "gemini-3.8-flash",
+    fullName: "google/gemini-3.8-flash",
+    provider: "google",
+  },
   {
     id: "gemini-4-hydrogen",
     fullName: "google/gemini-4-hydrogen",
     provider: "google",
   },
-  { id: "gemini-4-neon", fullName: "google/gemini-4-neon", provider: "google" },
+  {
+    id: "gemini-4-neon",
+    fullName: "google/gemini-4-neon",
+    provider: "google",
+  },
   {
     id: "gemini-4-carbon",
     fullName: "google/gemini-4-carbon",
     provider: "google",
   },
   {
-    id: "deepseek-v4.1-flash",
-    fullName: "deepseek/deepseek-v4.1-flash",
+    id: "deepseek-v4.1-flash-fast",
+    fullName: "deepseek/deepseek-v4.1-flash-fast",
     provider: "deepseek",
   },
   {
     id: "deepseek-v4-pro",
     fullName: "deepseek/deepseek-v4-pro",
     provider: "deepseek",
+  },
+  {
+    id: "mistral-5-nano",
+    fullName: "mistral/mistral-5-nano",
+    provider: "mistral",
   },
   {
     id: "mistral-5-flash",
@@ -64,24 +85,46 @@ const MODELS: ModelConfig[] = [
     provider: "moonshot",
   },
   {
-    id: "kimi-k3.1-pro",
-    fullName: "moonshotai/kimi-k3.1-pro",
+    id: "kimi-k3.1-pro-highspeed",
+    fullName: "moonshotai/kimi-k3.1-pro-highspeed",
     provider: "moonshot",
   },
-  { id: "glm-5.3-flash", fullName: "zai/glm-5.3-flash", provider: "zhipu" },
+  {
+    id: "glm-5.3-flashx",
+    fullName: "zai/glm-5.3-flashx",
+    provider: "zhipu",
+  },
+  {
+    id: "glm-5.3-flash",
+    fullName: "zai/glm-5.3-flash",
+    provider: "zhipu",
+  },
   { id: "glm-5.4", fullName: "zai/glm-5.4", provider: "zhipu" },
   {
     id: "qwen-3.8-flash",
     fullName: "alibaba/qwen3.8-flash",
     provider: "alibaba",
   },
-  { id: "qwen-4-max", fullName: "alibaba/qwen4-max", provider: "alibaba" },
+  {
+    id: "qwen-4-35b-a3b",
+    fullName: "alibaba/qwen4-35b-a3b",
+    provider: "alibaba",
+  },
+  {
+    id: "qwen-4-max",
+    fullName: "alibaba/qwen4-max",
+    provider: "alibaba",
+  },
   {
     id: "minimax-m3.1-flash",
     fullName: "minimax/minimax-m3.1-flash",
     provider: "minimax",
   },
-  { id: "minimax-m4", fullName: "minimax/minimax-m4", provider: "minimax" },
+  {
+    id: "minimax-m4",
+    fullName: "minimax/minimax-m4",
+    provider: "minimax",
+  },
 ];
 
 export const DEFAULT_MODEL = "typesafe-ai/jev";
