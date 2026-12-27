@@ -1,7 +1,14 @@
 import { parse as parseYaml } from "yaml";
 import { isRecord } from "../lib/utils.ts";
 
-export type ContainerType = "tie" | "wrap" | "basket" | "vase" | "urn";
+export type StructureType = "trough" | "parterre" | "fountain" | "arch";
+export type ContainerType =
+  | "tie"
+  | "wrap"
+  | "basket"
+  | "vase"
+  | "urn"
+  | StructureType;
 export type ContainerMaterial =
   | "kraft"
   | "tissue"
@@ -9,7 +16,9 @@ export type ContainerMaterial =
   | "ceramic"
   | "glass"
   | "wicker"
-  | "metal";
+  | "metal"
+  | "stone"
+  | "marble";
 export type AccentType = "ribbon" | "bow" | "twine" | "trim" | "band" | "none";
 export type BaseType = "none" | "saucer" | "pedestal" | "plinth";
 
@@ -84,6 +93,10 @@ const CONTAINER_TYPES = new Set<string>([
   "basket",
   "vase",
   "urn",
+  "trough",
+  "parterre",
+  "fountain",
+  "arch",
 ]);
 const CONTAINER_MATERIALS = new Set<string>([
   "kraft",
@@ -93,6 +106,8 @@ const CONTAINER_MATERIALS = new Set<string>([
   "glass",
   "wicker",
   "metal",
+  "stone",
+  "marble",
 ]);
 const ACCENT_TYPES = new Set<string>([
   "ribbon",
@@ -116,6 +131,10 @@ function parseRgb(v: unknown): RgbColor | null {
   return null;
 }
 
+export function isStructureType(v: string): v is StructureType {
+  return v === "trough" || v === "parterre" || v === "fountain" || v === "arch";
+}
+
 function parseContainerType(v: unknown): ContainerType | null {
   if (typeof v !== "string" || !CONTAINER_TYPES.has(v)) return null;
   if (
@@ -123,7 +142,8 @@ function parseContainerType(v: unknown): ContainerType | null {
     v === "wrap" ||
     v === "basket" ||
     v === "vase" ||
-    v === "urn"
+    v === "urn" ||
+    isStructureType(v)
   ) {
     return v;
   }
@@ -139,7 +159,9 @@ function parseContainerMaterial(v: unknown): ContainerMaterial | null {
     v === "ceramic" ||
     v === "glass" ||
     v === "wicker" ||
-    v === "metal"
+    v === "metal" ||
+    v === "stone" ||
+    v === "marble"
   ) {
     return v;
   }
@@ -302,15 +324,14 @@ export function parseArrangementMeta(
 /** The rungs an arrangement climbs as merges grow it: the fewest flowers that stand in each container. */
 const CONTAINER_LADDER: ReadonlyArray<{
   from: number;
-  container: ContainerType;
-  base: BaseType;
+  options: readonly ContainerType[];
 }> = [
-  { from: 2, container: "tie", base: "none" },
-  { from: 4, container: "wrap", base: "none" },
-  { from: 7, container: "basket", base: "none" },
-  { from: 10, container: "vase", base: "none" },
-  { from: 15, container: "urn", base: "pedestal" },
-  { from: 24, container: "urn", base: "plinth" },
+  { from: 2, options: ["tie"] },
+  { from: 4, options: ["wrap"] },
+  { from: 7, options: ["basket"] },
+  { from: 10, options: ["vase"] },
+  { from: 15, options: ["urn", "trough"] },
+  { from: 24, options: ["trough", "parterre", "fountain", "arch"] },
 ];
 
 /** Arrangement level 1..7 derived from stem count (1=stem, 6=centerpiece, 7=installation). */
@@ -319,14 +340,29 @@ export function levelForCount(count: number): number {
 }
 
 /**
- * The container and base an arrangement of `count` flowers stands in. It
- * only climbs: every merge adds flowers, so an arrangement never steps down.
- * Null for a single flower, which stands on its own stem.
+ * The container, base and legal options an arrangement of `count` flowers
+ * stands in. A legal `preferred` container wins; otherwise count >= 24 picks
+ * deterministically from the architectural installation structures by `seed`.
  */
 export function containerForCount(
   count: number,
-): { container: ContainerType; base: BaseType } | null {
-  return CONTAINER_LADDER.findLast(rung => count >= rung.from) ?? null;
+  preferred?: ContainerType,
+  seed = 0,
+): {
+  container: ContainerType;
+  base: BaseType;
+  options: readonly ContainerType[];
+} | null {
+  const rung = CONTAINER_LADDER.findLast(r => count >= r.from);
+  if (!rung) return null;
+  const { options } = rung;
+  const hash = Math.imul(seed ^ (seed >>> 16), 0x45d9f3b) >>> 0;
+  const fallback =
+    count >= 24 ? options[(hash >>> 8) % options.length]! : options[0]!;
+  const container =
+    preferred && options.includes(preferred) ? preferred : fallback;
+  const base: BaseType = container === "urn" ? "pedestal" : "none";
+  return { container, base, options };
 }
 
 type OverrideRow = {
@@ -396,7 +432,12 @@ export function inheritedMeta(
     Math.max(1, arrangementFlowers(bySession.get(sid) ?? []).length);
   const [larger, smaller] =
     size(parents[0]) >= size(parents[1]) ? parents : [parents[1], parents[0]];
-  return inheritedMeta(larger, bySession) ?? inheritedMeta(smaller, bySession);
+  const inherited =
+    inheritedMeta(larger, bySession) ?? inheritedMeta(smaller, bySession);
+  if (!inherited?.composition?.placements) return inherited;
+  // Parent placement indices belong to the parent's stem list, not the merged one.
+  const { placements: _stale, ...rest } = inherited.composition;
+  return { ...inherited, composition: rest };
 }
 
 /** Overrides grouped by session id. */

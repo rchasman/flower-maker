@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
-import type { AdornmentSpec, AccentType } from "../spacetime/arrangements.ts";
+import type {
+  AdornmentSpec,
+  AccentType,
+  StructureType,
+} from "../spacetime/arrangements.ts";
 import { vesselLayout, bakeVesselPlates } from "./vessel.ts";
-import { ROOT_Y } from "./raster.ts";
+import { ROOT_X, ROOT_Y, type Plate } from "./raster.ts";
 
 const inherited: AdornmentSpec = {
   container: {
@@ -14,18 +18,22 @@ const inherited: AdornmentSpec = {
   mood: "grand",
 };
 
-test("installation upgrades inherited vase and saucer but preserves dye", () => {
-  expect(vesselLayout(inherited, 24, 1)).toMatchObject({
-    urn: true,
-    base: "plinth",
-    tier: 4,
-    material: "ceramic",
-    color: inherited.container.color,
-    width: 47,
-    mouth: 46,
-    height: 46,
-    foot: 22,
-  });
+const types: StructureType[] = ["trough", "arch", "fountain", "parterre"];
+function adorned(type: AdornmentSpec["container"]["type"]): AdornmentSpec {
+  return { ...inherited, container: { ...inherited.container, type } };
+}
+
+test("legacy installations resolve by seed and legal structures override it", () => {
+  for (const [seed, type] of types.entries()) {
+    expect(vesselLayout(adorned("urn"), 24, 1, seed)).toMatchObject({
+      type,
+      tier: 4,
+      urn: false,
+      material: "stone",
+      structure: { type, grand: false },
+    });
+    expect(vesselLayout(adorned(type), 24, 1, seed + 1).type).toBe(type);
+  }
 });
 
 test("vessels widen continuously, grow taller within each rung, then plateau at forty", () => {
@@ -35,14 +43,13 @@ test("vessels widen continuously, grow taller within each rung, then plateau at 
     if (count <= 40) {
       expect(current.width).toBeGreaterThan(previous.width);
       expect(current.mouth).toBeGreaterThanOrEqual(previous.mouth);
-      if (current.type === previous.type && current.base === previous.base)
+      if (current.type === previous.type && current.tier === previous.tier)
         expect(current.height).toBeGreaterThan(previous.height);
     } else
       expect(current).toMatchObject({
-        width: 52,
-        mouth: 50,
-        height: 54,
-        foot: 26,
+        width: 62,
+        mouth: 59,
+        top: -46,
       });
     previous = current;
   }
@@ -57,7 +64,7 @@ test("both plates stay inside clean tile margins at every depth and accent", () 
     "twine",
     "band",
   ];
-  for (let count = 2; count <= 60; count++)
+  for (let count = 2; count <= 23; count++)
     for (const scale of [0.8, 0.865, 0.93, 0.995, 1.06])
       for (const type of accents) {
         const { back, front } = bakeVesselPlates(
@@ -66,17 +73,49 @@ test("both plates stay inside clean tile margins at every depth and accent", () 
           42,
           scale,
         );
-        if (count >= 40) {
-          // Check that the scrolls actually extend beyond the 104 px basin.
-          expect(front.bounds.maxX - front.bounds.minX).toBeGreaterThan(
-            120 * scale,
-          );
-        }
-        for (const { bounds } of [back, front]) {
-          expect(bounds.minX).toBeGreaterThanOrEqual(8);
-          expect(bounds.maxX).toBeLessThanOrEqual(151);
-          expect(bounds.minY).toBeGreaterThanOrEqual(8);
-          expect(bounds.maxY).toBeLessThanOrEqual(ROOT_Y + 1);
-        }
+        checkMargins(back, front);
       }
+});
+
+function checkMargins(back: Plate, front: Plate) {
+  for (const { bounds } of [back, front]) {
+    expect(bounds.maxX).toBeGreaterThan(bounds.minX);
+    expect(bounds.minX).toBeGreaterThanOrEqual(8);
+    expect(bounds.maxX).toBeLessThanOrEqual(151);
+    expect(bounds.minY).toBeGreaterThanOrEqual(8);
+    expect(bounds.maxY).toBeLessThanOrEqual(ROOT_Y + 1);
+  }
+}
+
+test("structure plates fit at every depth and gain their full backdrops at 36", () => {
+  const heights = { trough: 167, arch: 167, fountain: 83, parterre: 124 };
+  for (const type of types) {
+    for (const count of [15, 23, 24, 35, 36, 40]) {
+      if (count < 24 && type !== "trough") continue;
+      for (const scale of [0.8, 0.865, 0.93, 0.995, 1.06]) {
+        const { back, front } = bakeVesselPlates(
+          adorned(type),
+          count,
+          42,
+          scale,
+        );
+        checkMargins(back, front);
+        const reach = heights[type] * scale;
+        if (count >= 36) expect(Math.abs(back.reach - reach)).toBeLessThan(1.5);
+        else expect(back.reach).toBeLessThan(reach - 2);
+      }
+    }
+  }
+});
+
+test("grand parterre finials sit only on the paired obelisks and bollards", () => {
+  const { back, front } = bakeVesselPlates(adorned("parterre"), 40, 42, 1);
+  function checkPair(plate: Plate, h: number, half: number) {
+    const center = (ROOT_Y - h) * plate.width + ROOT_X;
+    expect(plate.texels[center]).toBe(0);
+    expect(plate.texels[center - half]).not.toBe(0);
+    expect(plate.texels[center + half]).not.toBe(0);
+  }
+  checkPair(back, 122, 57);
+  checkPair(front, 38, 59);
 });
