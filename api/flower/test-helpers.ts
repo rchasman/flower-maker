@@ -35,6 +35,9 @@ function answerFor(
     };
   }
   if (question.type === "score") return { type: "score", score: 0 };
+  if (question.type !== "choice") {
+    throw new Error(`Unsupported mock question type: ${question.type}`);
+  }
   const picked =
     typeof override === "string" ? override : firstOption(question.criteria);
   return {

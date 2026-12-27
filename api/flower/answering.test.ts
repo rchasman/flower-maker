@@ -41,7 +41,9 @@ describe("jevSource", () => {
     );
     expect(yielded).toEqual([{ pose: "cupped", has_thorns: true }]);
     const options = onCall.mock.calls[0]?.[0];
-    expect(options?.state).toEqual({ request: "a thorny cup" });
+    expect(options?.state).toEqual([
+      { type: "json", value: { request: "a thorny cup" } },
+    ]);
     expect(options?.abortSignal).toBe(signal);
     expect(Object.keys(options?.questions ?? {})).toEqual([
       "pose",
