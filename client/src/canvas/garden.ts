@@ -35,8 +35,12 @@ export function bouquet(
     const prior = previous?.[index];
     return parsePlantTraits(spec, sid, prior?.seed === sid ? prior : undefined);
   });
-  const rung = containerForCount(flowers.length);
   const style = meta?.adornment_spec;
+  const rung = containerForCount(
+    flowers.length,
+    style?.container.type,
+    flowers[0]?.sid ?? 0,
+  );
   let adornment = style;
   if (style && rung) {
     const base =
