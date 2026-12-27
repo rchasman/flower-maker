@@ -170,6 +170,34 @@ test("nearby stems give full notes to only the three newest locals", () => {
   ).toBe("Rose 9");
 });
 
+test("narrow gardens show two compact notes and one full note above a centered flower", () => {
+  const { plants, draw, layer } = garden(5);
+  for (const plant of plants.values()) plant.foot = { x: 20, y: 550 };
+  plants.get(5)!.foot = { x: 195, y: 400 };
+  draw(0, { cssW: 390, cssH: 600 });
+  expect(layer.dataset.viewport).toBe("narrow");
+  expect(layer.children.map(node => node.dataset.density)).toEqual([
+    "compact",
+    "compact",
+    "full",
+  ]);
+  const full = layer.children[2]!;
+  expect(full.style.transform).toBe("translate3d(109px, 89.5px, 0)");
+  expect(full.dataset.lead).toBe("hidden");
+  draw(16, { reduced: true });
+  expect(layer.dataset.viewport).toBe("wide");
+  expect(full.style.transform).not.toContain("NaN");
+});
+
+test("short gardens show only two compact notes", () => {
+  const { draw, layer } = garden(5);
+  draw(0, { cssW: 375, cssH: 260 });
+  expect(layer.children.map(node => node.dataset.density)).toEqual([
+    "compact",
+    "compact",
+  ]);
+});
+
 test("drag follows the foot directly; reduced motion flushes waiting rows", () => {
   const { plants, draw, layer } = garden();
   draw(0);

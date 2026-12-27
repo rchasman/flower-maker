@@ -68,6 +68,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .growth-labels[data-viewport="narrow"] .growth-label {
+    width: 172px;
+    height: 172px;
+    gap: 2px;
+    padding: 4px 8px;
+  }
+  .growth-labels[data-viewport="narrow"] .growth-label[data-density="compact"] {
+    height: 54px;
+  }
+  .growth-labels[data-viewport="narrow"] .growth-label__name {
+    font-size: 13px;
+    line-height: 16px;
+  }
   .growth-label__rows {
     flex: 1;
     min-height: 0;

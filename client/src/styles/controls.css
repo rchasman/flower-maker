@@ -226,4 +226,17 @@
       opacity: 1;
     }
   }
+
+  @media (pointer: coarse) {
+    .btn--sm,
+    .segmented__item {
+      min-height: var(--control-h);
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 720px) {
+    :is(input, select, textarea, .field, .field-select, .field-textarea) {
+      font-size: max(16px, 1rem);
+    }
+  }
 }

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 interface DrawerProps {
   title: string;
@@ -17,9 +17,26 @@ export function Drawer({
   footer,
   children,
 }: DrawerProps) {
+  const startY = useRef<number | null>(null);
+
   return (
     <aside className="drawer" aria-label={title}>
-      <div className="drawer__header">
+      <div
+        className="drawer__header"
+        onPointerDown={event => {
+          if (event.pointerType === "touch" && event.isPrimary)
+            startY.current = event.clientY;
+        }}
+        onPointerCancel={() => {
+          startY.current = null;
+        }}
+        onPointerUp={event => {
+          if (event.pointerType !== "touch" || !event.isPrimary) return;
+          const start = startY.current;
+          startY.current = null;
+          if (start !== null && event.clientY - start > 40) onClose();
+        }}
+      >
         <div className="drawer__header-lead">
           {headerExtra}
           <h2 className="drawer__title">{title}</h2>

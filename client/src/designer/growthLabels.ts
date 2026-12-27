@@ -23,9 +23,23 @@ interface Frame {
   reduced: boolean;
 }
 
-const W = 244;
-const H = 272;
-const COMPACT_H = 62;
+const WIDE = { narrow: false, w: 244, h: 272, compactH: 62, full: 3, shown: 6 };
+const NARROW = {
+  narrow: true,
+  w: 172,
+  h: 172,
+  compactH: 54,
+  full: 1,
+  shown: 3,
+};
+const SHORT = { ...NARROW, full: 0, shown: 2 };
+
+function metricsFor(w: number, h: number) {
+  if (h < 320) return SHORT;
+  if (w < 640 || h < 400) return NARROW;
+  return WIDE;
+}
+
 const inset = 8;
 type Side = "right" | "left";
 const sides: Side[] = ["right", "left"];
@@ -55,7 +69,7 @@ class Label {
   doneAt?: number;
   vanishedAt?: number;
   side: Side = "right";
-  slotDy = 0;
+  slotIndex = 0;
   slot?: Point;
   lead?: number;
   transform?: string;
@@ -113,15 +127,22 @@ function place(
   height: number,
   placed: Rect[],
   frame: Frame,
+  m: typeof WIDE,
 ) {
   const { cssW, cssH, dpr, dt, reduced } = frame;
   const r = plantRadius(cssH);
+  const W = m.w;
+  const shift = (height + 8) / 2;
+  const offsets = [0, -shift, shift];
+  if (m.narrow)
+    offsets.push(-0.85 * r - height / 2 - 6, 0.85 * r + height / 2 + 10);
   const gap = r * 0.8 + 12;
   const maxX = Math.max(inset, cssW - W - inset);
   const maxY = Math.max(inset, cssH - height - inset);
-  function score(side: Side, dy: number) {
-    const x = side === "right" ? gap : -gap - W;
-    const y = -0.85 * r - height / 2 + dy;
+  function score(side: Side, index: number) {
+    let x = side === "right" ? gap : -gap - W;
+    if (index > 2) x = -W / 2;
+    const y = -0.85 * r - height / 2 + offsets[index]!;
     const left = clamp(foot.x + x, inset, maxX);
     const top = clamp(foot.y + y, inset, maxY);
     const overflow =
@@ -133,23 +154,36 @@ function place(
         Math.min(top + height, other.y + other.height) - Math.max(top, other.y);
       overlap += width * Math.max(0, depth);
     }
-    return { side, dy, x, y, overflow, overlap };
+    if (m.narrow) {
+      const width =
+        Math.min(left + W, foot.x + 0.8 * r) - Math.max(left, foot.x - 0.8 * r);
+      const depth =
+        Math.min(top + height, foot.y) - Math.max(top, foot.y - 1.7 * r);
+      overlap += Math.max(0, width) * Math.max(0, depth);
+    }
+    return { side, index, x, y, overflow, overlap };
   }
-  const shift = (height + 8) / 2;
-  let best = score(label.side, Math.sign(label.slotDy) * shift);
+  function better(a: ReturnType<typeof score>, b: ReturnType<typeof score>) {
+    if (m.narrow)
+      return a.overflow + a.overlap / W < b.overflow + b.overlap / W;
+    return (
+      a.overflow < b.overflow ||
+      (a.overflow === b.overflow && a.overlap < b.overlap)
+    );
+  }
+  let best = score(
+    label.side,
+    label.slotIndex < offsets.length ? label.slotIndex : 0,
+  );
   if (best.overflow || best.overlap) {
     for (const side of sides)
-      for (const dy of [0, -shift, shift]) {
-        const next = score(side, dy);
-        if (
-          next.overflow < best.overflow ||
-          (next.overflow === best.overflow && next.overlap < best.overlap)
-        )
-          best = next;
+      for (const index of offsets.keys()) {
+        const next = score(side, index);
+        if (better(next, best)) best = next;
       }
   }
   label.side = best.side;
-  label.slotDy = best.dy;
+  label.slotIndex = best.index;
   const ease = reduced ? 1 : 1 - Math.exp(-dt * 14);
   const slot = (label.slot ??= { x: best.x, y: best.y });
   slot.x += (best.x - slot.x) * ease;
@@ -166,7 +200,8 @@ function place(
   data(label.node, "side", label.side);
   const lead = label.side === "right" ? x - foot.x : foot.x - x - W;
   const leadY = y + 14;
-  const hidden = lead <= 4 || leadY < foot.y - 1.7 * r || leadY > foot.y;
+  const hidden =
+    best.index > 2 || lead <= 4 || leadY < foot.y - 1.7 * r || leadY > foot.y;
   data(label.node, "lead", hidden ? "hidden" : "visible");
   if (!hidden && lead !== label.lead) {
     label.lead = lead;
@@ -185,15 +220,17 @@ export function createGrowthLabels(stage: HTMLElement) {
   }
   function update(frame: Frame) {
     const { plants, targets, specs, now, localSids, heldSid, reduced } = frame;
+    const m = metricsFor(frame.cssW, frame.cssH);
+    data(layer, "viewport", m.narrow ? "narrow" : "wide");
     for (const [sid, target] of targets)
       if (plants.has(sid) && (target < 1 || plants.get(sid)!.onto < 0.99))
         order.add(sid);
     if (!order.size) return;
     const local = (sid: number) => !localSids || localSids.has(sid);
     const newest = Array.from(order).reverse();
-    const full = new Set(newest.filter(local).slice(0, 3));
+    const full = new Set(newest.filter(local).slice(0, m.full));
     const shown = new Set(
-      [...full, ...newest.filter(sid => !full.has(sid))].slice(0, 6),
+      [...full, ...newest.filter(sid => !full.has(sid))].slice(0, m.shown),
     );
     const placed: Rect[] = [];
     for (const sid of order) {
@@ -242,7 +279,7 @@ export function createGrowthLabels(stage: HTMLElement) {
         frame.growthMeta?.get(sid),
         plant.onto,
       );
-      place(label, plant.foot, compact ? COMPACT_H : H, placed, frame);
+      place(label, plant.foot, compact ? m.compactH : m.h, placed, frame, m);
     }
   }
   return {

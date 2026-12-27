@@ -16,9 +16,9 @@ export function FieldBar({
   onOpenGrow,
 }: FieldBarProps) {
   return (
-    <div className="field-bar">
+    <div className="field-bar" data-growing={growingCount > 0 || undefined}>
       <div className="field-bar__wind">
-        <span>Wind</span>
+        <span className="field-bar__wind-label">Wind</span>
         <div role="group" aria-label="Wind" className="segmented">
           {WIND_PRESETS.map(p => (
             <button
@@ -33,7 +33,7 @@ export function FieldBar({
           ))}
         </div>
       </div>
-      <span>
+      <span className="field-bar__count">
         {stemCount} {stemCount === 1 ? "stem" : "stems"}
       </span>
       {growingCount > 0 && (
@@ -43,7 +43,12 @@ export function FieldBar({
           onClick={onOpenGrow}
         >
           <span className="growing-dot" />
-          Growing {growingCount} {growingCount === 1 ? "flower" : "flowers"}
+          <span>
+            Growing {growingCount}
+            <span className="field-bar__unit">
+              {growingCount === 1 ? " flower" : " flowers"}
+            </span>
+          </span>
         </button>
       )}
       <span className="field-bar__hint caption">

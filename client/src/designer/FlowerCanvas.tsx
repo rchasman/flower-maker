@@ -73,6 +73,7 @@ export interface FlowerCanvasProps {
   localGrowthSids?: ReadonlySet<number>;
   windSpeed?: number;
   lightMode?: LightMode;
+  onBackgroundClick?: () => void;
   onFlowerClick?: (sid: number) => void;
   onFlowerDrag?: (sid: number, x: number, y: number) => void;
   onFlowerHold?: (sid: number, held: boolean) => void;
@@ -95,6 +96,9 @@ const SHAKE_DURATION = 200;
 
 type Drag = {
   pointer: number;
+  touch: boolean;
+  hitPad: number;
+  dragThreshold: number;
   sid: number;
   started: boolean;
   originX: number;
@@ -151,6 +155,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   let growthMeta = new Map<number, GrowthMeta>();
   let specs = new Map<number, string>();
   let drag: Drag | null = null;
+  let backgroundTap:
+    | { pointer: number; x: number; y: number; dragThreshold: number }
+    | undefined;
   let revision = 0,
     dirty = true,
     destroyed = false;
@@ -306,9 +313,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     },
   };
 
-  function nearest(source: Plant) {
+  function nearest(source: Plant, extraPad = 0) {
     if (source.onto < 0.99) return;
-    let limit = MERGE_RANGE * plantRadius(cssH),
+    let limit = MERGE_RANGE * plantRadius(cssH) + extraPad,
       target: Plant | undefined;
     for (const other of plants.values()) {
       if (
@@ -567,7 +574,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       if (!effect.active) effects.splice(i, 1);
     }
     const held = drag?.started ? plants.get(drag.sid) : undefined;
-    const target = held ? nearest(held) : undefined;
+    const extraPad = drag?.touch ? drag.hitPad : 0;
+    const target = held ? nearest(held, extraPad) : undefined;
     const shake = reduced.matches
       ? 0
       : 2 * Math.max(0, 1 - (now - shakeStart) / SHAKE_DURATION);
@@ -693,25 +701,49 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       y: ((e.clientY - rect.top) * cssH) / rect.height,
     };
   }
+  function pick(x: number, y: number, hitPad: number) {
+    const live = instances.filter(instance => plants.has(Number(instance.id)));
+    const vx = x * ratioX;
+    const vy = y * ratioY;
+    const { shakeX, shakeY } = frame;
+    const exact = pickInstance(live, vx, vy, shakeX, shakeY);
+    if (exact) return plants.get(Number(exact.id))?.foot;
+
+    // Preserve draw order for ties, but prefer the closest plant in overlapping hit boxes.
+    let closest: RenderFlower | undefined;
+    let limit = Infinity;
+    for (let i = live.length - 1; i >= 0; i--) {
+      const instance = live[i]!;
+      const foot = plants.get(Number(instance.id))!.foot;
+      const distance = Math.hypot(x - foot.x, y - foot.y);
+      if (distance >= limit) continue;
+      if (!pickInstance([instance], vx, vy, shakeX, shakeY, hitPad * ratioX))
+        continue;
+      closest = foot;
+      limit = distance;
+    }
+    return closest;
+  }
   function down(e: PointerEvent) {
-    if (drag || e.button !== 0) return;
+    if (!e.isPrimary) return;
+    if (drag || backgroundTap || e.button !== 0) return;
     pendingSweep = undefined;
     pointer = position(e);
     const { x, y } = pointer;
-    const hit = pickInstance(
-      instances.filter(instance => plants.has(Number(instance.id))),
-      x * ratioX,
-      y * ratioY,
-      frame.shakeX,
-      frame.shakeY,
-      HIT_PAD * ratioX,
-    );
-    if (!hit) return;
-    const foot = plants.get(Number(hit.id))?.foot;
-    if (!foot) return;
+    const touch = e.pointerType === "touch";
+    const hitPad = touch ? Math.max(HIT_PAD, 14) : HIT_PAD;
+    const dragThreshold = touch ? Math.max(DRAG_THRESHOLD, 10) : DRAG_THRESHOLD;
+    const foot = pick(x, y, hitPad);
     stage.setPointerCapture(e.pointerId);
+    if (!foot) {
+      backgroundTap = { pointer: e.pointerId, x, y, dragThreshold };
+      return;
+    }
     drag = {
       pointer: e.pointerId,
+      touch,
+      hitPad,
+      dragThreshold,
       sid: foot.sid,
       started: false,
       originX: x,
@@ -727,11 +759,17 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     pointer = undefined;
   }
   function move(e: PointerEvent) {
-    if (!e.isPrimary && e.pointerType === "touch") return;
+    if (!e.isPrimary) return;
     const previous = pointer;
     pointer = position(e);
     const { x, y } = pointer;
     if (!drag) {
+      if (
+        backgroundTap?.pointer === e.pointerId &&
+        Math.hypot(x - backgroundTap.x, y - backgroundTap.y) >=
+          backgroundTap.dragThreshold
+      )
+        backgroundTap = undefined;
       if (previous && !reduced.matches && plants.size) {
         pendingSweep ??= { x0: previous.x, y0: previous.y, x1: x, y1: y };
         pendingSweep.x1 = x;
@@ -741,7 +779,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     }
     if (e.pointerId !== drag.pointer) return;
     if (!drag.started) {
-      if (Math.hypot(x - drag.originX, y - drag.originY) < DRAG_THRESHOLD)
+      if (Math.hypot(x - drag.originX, y - drag.originY) < drag.dragThreshold)
         return;
       drag.started = true;
       props().onFlowerHold?.(drag.sid, true);
@@ -754,12 +792,21 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     props().onFlowerDrag?.(drag.sid, foot.x, foot.y);
   }
   function up(e: PointerEvent) {
+    if (backgroundTap?.pointer === e.pointerId) {
+      const tap = backgroundTap;
+      backgroundTap = undefined;
+      if (e.type !== "pointerup" || !e.isPrimary) return;
+      const { x, y } = position(e);
+      if (Math.hypot(x - tap.x, y - tap.y) < tap.dragThreshold)
+        props().onBackgroundClick?.();
+      return;
+    }
     if (!drag || e.pointerId !== drag.pointer) return;
     if (e.type !== "pointerup") {
       cancelDrag();
       return;
     }
-    const { sid, started } = drag;
+    const { sid, started, touch, hitPad } = drag;
     drag = null;
     if (stage.hasPointerCapture(e.pointerId))
       stage.releasePointerCapture(e.pointerId);
@@ -769,7 +816,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     }
     const source = plants.get(sid);
     if (!source) return;
-    const target = nearest(source),
+    const target = nearest(source, touch ? hitPad : 0),
       merge = props().onMergeDrop;
     if (!target || !merge) {
       props().onFlowerHold?.(sid, false);

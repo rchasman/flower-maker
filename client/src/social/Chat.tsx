@@ -44,6 +44,7 @@ export function Chat({ draft, onDraftChange }: ChatProps) {
     onDraftChange?.(value);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
   const names = useMemo(
     () => new Map(users.map(user => [String(user.identity), user.name])),
     [users],
@@ -65,7 +66,17 @@ export function Chat({ draft, onDraftChange }: ChatProps) {
 
   useEffect(() => {
     const log = scrollRef.current;
-    if (log) log.scrollTop = log.scrollHeight;
+    if (!log) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) log.scrollTop = log.scrollHeight;
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const log = scrollRef.current;
+    if (log && pinned.current) log.scrollTop = log.scrollHeight;
   }, [latest?.id, latest?.sentAt.microsSinceUnixEpoch]);
 
   return (
@@ -73,6 +84,11 @@ export function Chat({ draft, onDraftChange }: ChatProps) {
       <div
         className="garden-chat__log"
         ref={scrollRef}
+        onScroll={event => {
+          const log = event.currentTarget;
+          pinned.current =
+            log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+        }}
         role="log"
         aria-label="Messages"
       >
@@ -97,6 +113,7 @@ export function Chat({ draft, onDraftChange }: ChatProps) {
           event.preventDefault();
           const text = input.trim();
           if (!text || !conn) return;
+          pinned.current = true;
           void conn.reducers.sendChat({ text });
           updateDraft("");
         }}
