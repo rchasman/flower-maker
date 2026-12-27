@@ -82,19 +82,31 @@ export function computeOntogenyTarget(
   stage: 1 | 2,
   answers: readonly Answer[],
   done: boolean,
+  asked?: readonly string[],
 ): number {
   if (done) return 1;
   if (stage === 1) return STAGE_ONE_ONTO;
+  const questions = asked?.length ? new Set(asked) : undefined;
+  const sizes = questions
+    ? Object.groupBy(
+        Object.keys(STAGE_TWO_BANDS).filter(id => questions.has(id)),
+        id => STAGE_TWO_BANDS[id]!,
+      )
+    : totals;
   const counts = { stem: 0, foliage: 0, buds: 0, corolla: 0, ornament: 0 };
   const ids = new Set(
     answers
       .map(answer => answer.id)
-      .filter(id => Object.hasOwn(STAGE_TWO_BANDS, id)),
+      .filter(
+        id =>
+          Object.hasOwn(STAGE_TWO_BANDS, id) &&
+          (!questions || questions.has(id)),
+      ),
   );
   for (const id of ids) counts[STAGE_TWO_BANDS[id]!]++;
   function progress(band: OntogenyBand) {
     const [start, end] = intervals[band];
-    return start + ((end - start) * counts[band]) / totals[band]!.length;
+    return start + ((end - start) * counts[band]) / (sizes[band]?.length ?? 1);
   }
 
   // The server can send color first, or omit single-option questions entirely.

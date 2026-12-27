@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "../session/SessionProvider.tsx";
 import {
   arrangementFlowers,
@@ -31,6 +31,7 @@ interface FlowerGridProps {
 }
 
 interface PreviewData {
+  growthBySessionId: Map<string, number>;
   specBySessionId: Map<string, FlowerSpec>;
   constituentMap: Map<string, ArrangementFlower[]>;
   arrangementMetaMap: Map<string, ArrangementMeta>;
@@ -51,6 +52,7 @@ function previewSignature(
         session.flowerCount,
         spec?.version,
         spec?.spec,
+        data.growthBySessionId.get(id),
         data.constituentMap.get(id),
         data.arrangementMetaMap.get(id),
       ];
@@ -71,6 +73,38 @@ export function FlowerGrid({
   const partOverrides = usePartOverrides(conn);
   const onlineCount = users.filter(user => user.online).length;
 
+  const [expiryTick, setExpiryTick] = useState(0);
+  const { growthBySessionId, nextExpiry } = useMemo(() => {
+    const growthBySessionId = new Map<string, number>();
+    const now = Date.now();
+    let nextExpiry = Infinity;
+    for (const row of partOverrides) {
+      if (row.partPath !== "__growth") continue;
+      const value = Number(row.overrideJson);
+      if (!(value > 0 && value < 1)) continue;
+      const expires = row.createdAt
+        ? Number(row.createdAt.microsSinceUnixEpoch) / 1000 + 30_000
+        : Infinity;
+      if (expires <= now) continue;
+      const id = String(row.sessionId);
+      // Targets are monotone, but the subscription rows need not be ordered.
+      growthBySessionId.set(
+        id,
+        Math.max(value, growthBySessionId.get(id) ?? 0),
+      );
+      nextExpiry = Math.min(nextExpiry, expires);
+    }
+    return { growthBySessionId, nextExpiry };
+  }, [partOverrides, expiryTick]);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(
+      () => setExpiryTick(tick => tick + 1),
+      Math.ceil(nextExpiry - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [nextExpiry, expiryTick]);
+
   const arrangements = useMemo(() => {
     const grouped = overridesBySession(partOverrides);
     const constituentMap = new Map<string, ArrangementFlower[]>();
@@ -86,11 +120,12 @@ export function FlowerGrid({
   const previews = useMemo(
     () => ({
       ...arrangements,
+      growthBySessionId,
       specBySessionId: new Map(
         specs.map(spec => [String(spec.sessionId), spec]),
       ),
     }),
-    [arrangements, specs],
+    [arrangements, specs, growthBySessionId],
   );
 
   const byOwner = useMemo(() => {

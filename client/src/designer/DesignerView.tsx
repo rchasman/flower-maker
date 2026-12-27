@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { GrowthMeta } from "../ai/generateFlower.ts";
 import { useFlowerGrowth } from "../ai/useFlowerGrowth.ts";
 import {
   loadWindPreset,
@@ -120,8 +121,13 @@ export function DesignerView({
   }, [ownSessionIds]);
 
   const handleSpecMapChange = useCallback(
-    (map: Map<number, string>, ontogeny?: ReadonlyMap<number, number>) => {
-      if (ontogeny) canvasRef.current?.setOntogeny(ontogeny);
+    (
+      map: Map<number, string>,
+      ontogeny: ReadonlyMap<number, number>,
+      growthMeta?: ReadonlyMap<number, GrowthMeta>,
+    ) => {
+      if (growthMeta) canvasRef.current?.setGrowthMeta?.(growthMeta);
+      canvasRef.current?.setOntogeny(ontogeny);
       canvasRef.current?.setSpecMap(map);
     },
     [],
