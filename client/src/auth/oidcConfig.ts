@@ -1,3 +1,4 @@
+import { WebStorageStateStore } from "oidc-client-ts";
 import type { AuthProviderProps } from "react-oidc-context";
 
 const AUTHORITY = "https://auth.spacetimedb.com/oidc";
@@ -11,6 +12,7 @@ export const oidcConfig: AuthProviderProps = {
   scope: "openid profile email",
   response_type: "code",
   automaticSilentRenew: true,
+  userStore: new WebStorageStateStore({ store: window.localStorage }),
   onSigninCallback: () => {
     // Strip the ?code=... from the URL after successful login
     window.history.replaceState({}, document.title, window.location.pathname);
@@ -26,7 +28,7 @@ export function hasStoredOidcSession(): boolean {
   const key = `oidc.user:${AUTHORITY}:${CLIENT_ID}`;
   try {
     return (
-      sessionStorage.getItem(key) !== null || localStorage.getItem(key) !== null
+      localStorage.getItem(key) !== null || sessionStorage.getItem(key) !== null
     );
   } catch {
     return false;
