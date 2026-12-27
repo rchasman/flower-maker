@@ -4,8 +4,10 @@ const bytes = atob(
 );
 export const NOISE = Uint8Array.from(bytes, byte => byte.charCodeAt(0));
 
+export function noiseByte(x: number, y: number, seed: number) {
+  return NOISE[((x + seed) & 63) + 64 * ((y + (seed >>> 8)) & 63)]!;
+}
+
 export function grainAt(x: number, y: number, seed: number): number {
-  return (
-    (NOISE[((x + seed) & 63) + 64 * ((y + (seed >>> 8)) & 63)]! + 0.5) / 256
-  );
+  return (noiseByte(x, y, seed) + 0.5) / 256;
 }
