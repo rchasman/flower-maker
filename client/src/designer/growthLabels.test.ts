@@ -140,7 +140,7 @@ test("edge flips persist in free space and reduced motion snaps the new slot", (
   foot.x = 960;
   draw(16, { reduced: true });
   expect(label.dataset.side).toBe("left");
-  expect(label.style.transform).toBe("translate3d(653.5px, 231.5px, 0)");
+  expect(label.style.transform).toBe("translate3d(641.5px, 197.5px, 0)");
   for (const x of [500, 501, 499]) {
     foot.x = x;
     draw(32);

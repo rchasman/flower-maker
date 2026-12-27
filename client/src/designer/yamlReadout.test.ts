@@ -61,20 +61,20 @@ stem: green`;
   expect(outlineYaml(source, true).get("stem")?.text).toBe("stem: green");
 });
 
-test("scrolling always retains the first visible parent and at most twelve lines", () => {
+test("scrolling always retains the first visible parent and at most seventeen lines", () => {
   const view = new YamlReadout();
   view.ingest(
     "petals:\n" +
-      Array.from({ length: 20 }, (_, i) => `  p${i}: ${i}`).join("\n"),
+      Array.from({ length: 24 }, (_, i) => `  p${i}: ${i}`).join("\n"),
     true,
   );
   view.step(0, false);
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 24; i++) {
     expect(view.step(i * 60, false)).toBe(true);
     expect(view.rows[0]?.text).toBe("petals:");
-    expect(view.rows).toHaveLength(Math.min(i + 1, 12));
+    expect(view.rows).toHaveLength(Math.min(i + 1, 17));
   }
-  expect(view.rows[1]?.text).toBe("  p9: 9");
+  expect(view.rows[1]?.text).toBe("  p8: 8");
 });
 
 test("drains a real 150-line rose snapshot, coalesces revisions and resets after idle", async () => {
