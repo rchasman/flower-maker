@@ -107,3 +107,95 @@ test("drains a real 150-line rose snapshot, coalesces revisions and resets after
   expect(view.rows.at(-1)?.text).toBe("  size: 4");
   expect(view.step(11620, false)).toBe(false);
 });
+
+test("guided lineage hides the default spec and skips the none template", async () => {
+  const source = await Bun.file(
+    new URL(
+      "../../../crates/flower-core/tests/fixtures/rosaceae.yaml",
+      import.meta.url,
+    ),
+  ).text();
+  const view = new YamlReadout();
+  const answers = [
+    { id: "family", value: "Rosaceae" },
+    { id: "template", value: "none" },
+    { id: "strangeness", value: "natural" },
+    { id: "mood", value: "Wild" },
+  ];
+  view.ingestGuided(source, true, { stage: 1, answers }, 0.28);
+  view.step(0, true);
+  expect(view.title).toBe("Wild Spindle");
+  expect(view.rows.map(row => row.text)).toEqual([
+    "lineage:",
+    "  family: Rosaceae",
+    "  strangeness: natural",
+    "  mood: Wild",
+  ]);
+  view.ingestGuided(
+    source,
+    true,
+    { stage: 1, answers: [...answers, { id: "template", value: "Rose" }] },
+    0.28,
+  );
+  view.step(1, true);
+  expect(view.rows.at(-1)?.text).toBe("  template: Rose");
+});
+
+test("one batch releases decided defaults and changed rows in developmental then YAML order", () => {
+  const source = `name: Dawn
+petals:
+  layers:
+    - color:
+        stops:
+          - position: 0
+            color:
+              r: 1
+structure:
+  stem:
+    height: 1
+    thickness: 2
+    surface: Smooth
+  sepals:
+    - reflex_angle: 90
+foliage:
+  leaves:
+    - shape: Oval
+aura:
+  kind: Halo`;
+  const view = new YamlReadout();
+  view.ingestGuided(source, true, { stage: 1, answers: [] }, 0.28);
+  const answers = [
+    "aura_kind",
+    "outer_base_color",
+    "sepal_reflex",
+    "leaf_shape",
+    "stem_thickness",
+    "stem_height",
+  ].map(id => ({ id, value: "chosen" }));
+  const expected: string[] = [];
+  function reveal(onto: number, ...lines: string[]) {
+    view.ingestGuided(
+      source.replace("Smooth", "Rough"),
+      true,
+      { stage: 2, answers },
+      onto,
+    );
+    view.step(onto * 1000, true);
+    expected.push(...lines);
+    expect(
+      view.rows.filter(row => !row.header).map(row => row.text.trim()),
+    ).toEqual(expected);
+  }
+  reveal(0.28, "height: 1", "thickness: 2", "surface: Rough");
+  reveal(0.45, "shape: Oval");
+  reveal(0.6, "reflex_angle: 90");
+  reveal(0.75, "position: 0", "r: 1");
+  reveal(0.9, "kind: Halo");
+  view.ingestGuided(
+    source.replace("Smooth", "Rough"),
+    true,
+    { stage: 2, answers },
+    1,
+  );
+  expect(view.step(1000, true)).toBe(false);
+});

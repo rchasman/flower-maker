@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import type { GrowthMeta } from "../ai/generateFlower.ts";
 import { generateSoilBed } from "../botanical/bed.ts";
 import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
 import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
@@ -59,6 +60,7 @@ export interface FlowerCanvasHandle {
   wiltOut(sid: number): void;
   updateFlowers(pool: readonly RenderFlower[], count: number): void;
   setOntogeny(targets: ReadonlyMap<number, number>): void;
+  setGrowthMeta?(meta: ReadonlyMap<number, GrowthMeta>): void;
   setSpecMap(specs: Map<number, string>): void;
   setArrangement(
     sid: number,
@@ -146,6 +148,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     | { x0: number; y0: number; x1: number; y1: number }
     | undefined;
   const pending = new Set<Plant>();
+  let growthMeta = new Map<number, GrowthMeta>();
   let specs = new Map<number, string>();
   let drag: Drag | null = null;
   let revision = 0,
@@ -268,6 +271,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         if (p) p.resolved = true;
       }
     },
+    setGrowthMeta(meta) {
+      growthMeta = new Map(meta);
+    },
     setSpecMap(next) {
       for (const [sid, p] of plants) {
         const spec = next.get(sid);
@@ -301,10 +307,16 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   };
 
   function nearest(source: Plant) {
+    if (source.onto < 0.99) return;
     let limit = MERGE_RANGE * plantRadius(cssH),
       target: Plant | undefined;
     for (const other of plants.values()) {
-      if (other === source || other.foot.alpha <= 0 || other.foot.scale <= 0)
+      if (
+        other === source ||
+        other.onto < 0.99 ||
+        other.foot.alpha <= 0 ||
+        other.foot.scale <= 0
+      )
         continue;
       const distance = Math.hypot(
         other.foot.x - source.foot.x,
@@ -351,15 +363,27 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     windSpeed += (speed - windSpeed) * (1 - Math.exp(-dt * 5));
     if (Math.abs(speed - windSpeed) < 0.001) windSpeed = speed;
     const bed = gardenBed();
-    const ease = 1 - Math.exp(-dt * 2.5);
+    const streamingRate = 1 - Math.exp(-dt * 2.5);
+    const bloomRate = 1 - Math.exp(-dt * 4);
     for (const [sid, plant] of plants) {
       const goal = targets.get(sid) ?? (plant.resolved ? 1 : 0.04);
       const previous = plant.onto;
       const gap = goal - previous;
-      if (reduced.matches || Math.abs(gap) < 0.0001) plant.onto = goal;
-      else
-        plant.onto +=
-          Math.sign(gap) * Math.min(Math.abs(gap) * ease, dt * 0.28);
+      const finishing = goal >= 0.999;
+      if (reduced.matches) plant.onto = goal;
+      else {
+        if (gap > 0) {
+          const rate = finishing ? bloomRate : streamingRate;
+          const cap = dt * (finishing ? 0.55 : 0.28);
+          plant.onto += gap < 0.0001 ? gap : Math.min(gap * rate, cap);
+        }
+        // Never ease backwards against the creep while waiting for decisions.
+        if (!finishing && targets.has(sid) && plant.onto >= goal - 0.015) {
+          const limit = Math.min(goal + 0.06, 0.94);
+          if (plant.onto < limit)
+            plant.onto = Math.min(limit, plant.onto + dt * 0.018);
+        }
+      }
       if (!reduced.matches && previous < 0.99 && plant.onto >= 0.99)
         plant.bloomStart = now;
       if (Math.round(plant.onto * 128) !== plant.bucket) pending.add(plant);
@@ -592,6 +616,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       plants,
       targets,
       specs,
+      growthMeta,
       now,
       dt,
       cssW,
