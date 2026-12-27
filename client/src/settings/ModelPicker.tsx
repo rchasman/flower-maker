@@ -80,19 +80,9 @@ const MODELS: ModelConfig[] = [
     provider: "mistral",
   },
   {
-    id: "kimi-k3.2-flash",
-    fullName: "moonshotai/kimi-k3.2-flash",
-    provider: "moonshot",
-  },
-  {
     id: "kimi-k3.1-pro-highspeed",
     fullName: "moonshotai/kimi-k3.1-pro-highspeed",
     provider: "moonshot",
-  },
-  {
-    id: "glm-5.3-flashx",
-    fullName: "zai/glm-5.3-flashx",
-    provider: "zhipu",
   },
   {
     id: "glm-5.3-flash",
