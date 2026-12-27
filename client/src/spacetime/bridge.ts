@@ -228,6 +228,7 @@ export async function handleMerge(
   sessionAId: number,
   sessionBId: number,
   at: [number, number] | null,
+  onNamingChange?: (pending: boolean) => void,
 ): Promise<boolean> {
   const specA = conn.db.flowerSpec.sessionId.find(BigInt(sessionAId));
   const specB = conn.db.flowerSpec.sessionId.find(BigInt(sessionBId));
@@ -251,16 +252,17 @@ export async function handleMerge(
     return false;
   }
 
-  const totalCount =
-    Number(sessionA.flowerCount) + Number(sessionB.flowerCount);
-  const parentAdornments = [
-    ...overridesFor(conn, sessionA.id),
-    ...overridesFor(conn, sessionB.id),
-  ]
-    .filter(o => o.partPath === "arrangement")
-    .flatMap(o => parseSpec(o.overrideJson) ?? []);
-
   try {
+    onNamingChange?.(true);
+    const totalCount =
+      Number(sessionA.flowerCount) + Number(sessionB.flowerCount);
+    const parentAdornments = [
+      ...overridesFor(conn, sessionA.id),
+      ...overridesFor(conn, sessionB.id),
+    ]
+      .filter(o => o.partPath === "arrangement")
+      .flatMap(o => parseSpec(o.overrideJson) ?? []);
+
     const res = await fetch("/api/flower/combine", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -283,6 +285,8 @@ export async function handleMerge(
   } catch (err) {
     // The arrangement stands without the AI's name and container.
     console.error("[merge] Arrangement details failed:", err);
+  } finally {
+    onNamingChange?.(false);
   }
   return true;
 }

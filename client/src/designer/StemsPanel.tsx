@@ -14,12 +14,8 @@ interface StemsPanelProps extends ConstituentActions {
   specBySessionId: ReadonlyMap<number, string>;
   overridesBySessionId: ReadonlyMap<string, readonly FlowerPartOverride[]>;
   arrangementMetaMap: ReadonlyMap<number, ArrangementMeta | null>;
-  selectedId: number | null;
-  combineSource: number | null;
+  namingSids: ReadonlySet<number>;
   onSelect: (sid: number) => void;
-  onStartCombine: (sid: number) => void;
-  onCancelCombine: () => void;
-  onCombine: (source: number, target: number) => void;
   onDelete: (sid: number) => void;
 }
 
@@ -28,30 +24,14 @@ export function StemsPanel({
   specBySessionId,
   overridesBySessionId,
   arrangementMetaMap,
-  selectedId,
-  combineSource,
+  namingSids,
   onSelect,
-  onStartCombine,
-  onCancelCombine,
-  onCombine,
   onDelete,
   onSplitConstituent,
   onRemoveConstituent,
 }: StemsPanelProps) {
   return (
     <div className="stems-panel">
-      {combineSource !== null && (
-        <div className="combine-banner" role="status">
-          <p>Choose another flower, here or in the garden.</p>
-          <button
-            className="btn btn--sm"
-            type="button"
-            onClick={onCancelCombine}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
       {!sessions.length && (
         <p className="stems-empty serif">
           Nothing planted yet. Grow your first flower.
@@ -65,50 +45,34 @@ export function StemsPanel({
         const constituents = constituentsFrom(
           overridesBySessionId.get(String(session.id)) ?? [],
         );
-        const source = combineSource === sid;
         return (
-          <article
-            className="stem-row"
-            key={sid}
-            data-selected={source || selectedId === sid}
-          >
+          <article className="stem-row" key={sid}>
             <div className="stem-row__main">
               <button
                 type="button"
                 className="stem-description"
-                disabled={source}
-                onClick={() =>
-                  combineSource === null
-                    ? onSelect(sid)
-                    : onCombine(combineSource, sid)
-                }
+                onClick={() => onSelect(sid)}
               >
                 <span className="serif">{name}</span>
                 <span className="caption">
                   {arrangementLevelLabel(session.arrangementLevel)}
                   {session.flowerCount > 1 && `, ${session.flowerCount} stems`}
                 </span>
+                {namingSids.has(sid) && (
+                  <span className="naming-inline">
+                    <span className="growing-dot" aria-hidden="true" /> Naming…
+                  </span>
+                )}
               </button>
-              {combineSource === null && (
-                <div className="designer-actions">
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => onStartCombine(sid)}
-                  >
-                    Combine
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--danger"
-                    onClick={() => onDelete(sid)}
-                  >
-                    Delete
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                className="btn btn--sm btn--danger"
+                onClick={() => onDelete(sid)}
+              >
+                Delete
+              </button>
             </div>
-            {constituents.length > 0 && combineSource === null && (
+            {constituents.length > 0 && (
               <details className="stem-members">
                 <summary>In this bouquet</summary>
                 <ConstituentList

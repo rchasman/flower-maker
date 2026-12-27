@@ -1,6 +1,5 @@
 @layer views {
   .grow-panel,
-  .specimen-panel,
   .template-picker {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -22,7 +21,6 @@
   .designer-actions,
   .field-bar,
   .field-bar__wind,
-  .combine-banner,
   .stem-row__main,
   .constituents li {
     display: flex;
@@ -137,28 +135,34 @@
   }
 
   .template-tile:hover:not(:disabled),
-  .stem-description:hover:not(:disabled) .serif,
+  button.stem-description:hover .serif,
   .trait-field[data-edited="true"] {
     color: var(--leaf-light);
   }
 
-  .template-tile:disabled,
-  .stem-description:disabled {
+  .template-tile:disabled {
     cursor: default;
     color: var(--ink-2);
   }
 
-  .combine-banner {
-    position: sticky;
-    top: 0;
-    background: var(--raised);
-    border-left: 2px solid var(--leaf);
-    padding: var(--space-3);
-    margin-bottom: var(--space-3);
+  .naming-status,
+  .naming-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--leaf-light);
+    font-size: 0.8125rem;
   }
 
-  .combine-banner p {
-    flex: 1 1 10rem;
+  .naming-status {
+    margin-top: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--leaf-wash);
+    border-radius: 999px;
+  }
+
+  .specimen-panel h2[data-updating="true"] {
+    color: var(--ink-2);
   }
 
   .stems-empty {
@@ -170,11 +174,6 @@
   .stem-row {
     border-bottom: 1px solid var(--rule);
     padding-block: var(--space-3);
-  }
-
-  .stem-row[data-selected="true"] {
-    background: var(--leaf-wash);
-    padding-inline: var(--space-2);
   }
 
   .stem-description {
@@ -194,8 +193,15 @@
     padding: 0;
   }
 
+  .constituent-count {
+    padding: var(--space-1) var(--space-2);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: 0.8125rem;
+  }
+
   .constituents li {
-    padding-block: var(--space-3);
+    padding-block: var(--space-2);
     justify-content: space-between;
   }
 
@@ -259,9 +265,17 @@
     font-weight: 500;
   }
 
-  .trait-field {
+  .trait-row {
+    display: flex;
     align-items: center;
+    gap: var(--space-2);
     margin-bottom: var(--space-2);
+  }
+
+  .trait-field {
+    flex: 1;
+    min-width: 0;
+    align-items: center;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   }
 
@@ -274,20 +288,41 @@
     border-color: var(--leaf);
   }
 
+  .specimen-panel {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    overflow-wrap: anywhere;
+  }
+
   .trait-actions {
-    padding-top: var(--space-3);
+    flex: 1;
+    min-width: 0;
+    gap: var(--space-1);
+  }
+
+  .trait-actions .btn--primary {
+    flex: 1;
+    padding-inline: var(--space-2);
+  }
+
+  .trait-actions .error-note {
+    flex-basis: 100%;
   }
 
   .specimen-footer {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    z-index: 1;
     position: sticky;
     bottom: calc(-1 * var(--space-4));
     background: var(--panel);
     padding-block: var(--space-3);
     border-top: 1px solid var(--rule-strong);
-  }
-
-  .specimen-footer .designer-actions .btn {
-    flex: 1;
   }
 
   .field-bar {
@@ -341,11 +376,5 @@
     width: 100%;
     height: 100%;
     image-rendering: pixelated;
-  }
-
-  @media (max-height: 600px) {
-    .specimen-footer {
-      position: static;
-    }
   }
 }
