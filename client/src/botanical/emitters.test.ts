@@ -13,7 +13,7 @@ import {
 } from "./emitters.ts";
 import { PALETTE } from "./inks.ts";
 import { getKernels, loadKernels } from "./kernels.ts";
-import { mixInk } from "./lighting.ts";
+import { LIGHT_MODES, mixInk, packLightUniform } from "./lighting.ts";
 import { expandInstances, type Instance } from "./placement.ts";
 import { PlateCache } from "./plates.ts";
 import { parsePlantTraits } from "./traits.ts";
@@ -56,6 +56,114 @@ function center(visibility: Uint32Array) {
   return total / count;
 }
 
+test("no emitters preserve the original pixels in all six modes", () => {
+  expect(plantCasts(0, 192, 225)).toEqual([0x008e96b8, 0, 0, 0]);
+  // CRC32 of the pre-ABI-4 reference frames, in LIGHT_MODES order.
+  const checksums = [
+    1868479799, 871189902, 1609496001, 1494089879, 1186378161, 2905491847,
+  ];
+  for (const [i, mode] of LIGHT_MODES.entries()) {
+    const pixels = new Uint32Array(ground.length);
+    const light = packLightUniform({
+      ...view,
+      mode,
+      time: 2.1,
+      pointerX: 170,
+      pointerY: 115,
+    });
+    composeReference(pixels, new Uint32Array(ground.length), view, ground, [], {
+      instances: [flower()],
+      time: 2.1,
+      light,
+    });
+    expect(Bun.hash.crc32(pixels), mode).toBe(checksums[i]!);
+  }
+});
+
+test("far Solar casts beyond its local light pool and grows continuously", () => {
+  const source = { ...flower("Solar", 60), footY: 200 };
+  let previous = [142, 0];
+  for (let step = 0; step <= 256; step++) {
+    const E = packEmitters([{ ...source, growth: step / 256 }], 0);
+    const casts = plantCasts(1, 410, 200, undefined, E);
+    if (!step) expect(casts).toEqual([0x008e96b8, 0, 0, 0]);
+    if (step === 256) expect(casts).toEqual([0, 0x01be8ceb, 0, 0x10100]);
+    const densities = casts.slice(0, 2).map(word => (word >> 16) & 255);
+    for (const [i, d] of densities.entries())
+      expect(Math.abs(d - previous[i]!)).toBeLessThanOrEqual(10);
+    previous = densities;
+  }
+});
+
+test("a foreground Solar projects backward but stops at the soil horizon", () => {
+  const source = { ...flower("Solar", 200), footY: 260 };
+  for (const footY of [180, 124]) {
+    const plants = [source, { ...flower("", 260), footY }];
+    const E = packEmitters(plants, 0);
+    if (footY === 180)
+      expect(plantCasts(1, 260, footY, undefined, E)[1]).toBe(0x01be609c);
+    const { visibility } = render(plants, E);
+    const horizon = Math.trunc(view.height * 0.34);
+    const shadow = (key: number) => key < PLANT_KEY && (key & 2) !== 0;
+    expect(
+      visibility.subarray(0, horizon * view.width).some(shadow),
+    ).toBeFalse();
+    expect(
+      visibility
+        .subarray(horizon * view.width, (footY - 3) * view.width)
+        .some(shadow),
+    ).toBeTrue();
+  }
+});
+
+test("three or eight equal Solars retain a dense shared cast on every receiver", () => {
+  for (const count of [3, 8]) {
+    const E = packEmitters(
+      Array.from({ length: count }, () => flower("Solar", 192)),
+      0,
+    );
+    for (const x of [35, 155, 225, 350]) {
+      const casts = plantCasts(count, x, 225, undefined, E);
+      expect(
+        casts.slice(0, 3).some(word => ((word >> 16) & 255) >= 100),
+      ).toBeTrue();
+    }
+  }
+});
+
+test("Flame flicker and Storm flashes change live strength but not projected casts", () => {
+  for (const kind of ["Flame", "Storm"]) {
+    const source = flower(kind, 100);
+    const live = new Set<number>();
+    const casts = new Set<string>();
+    for (let frame = 0; frame < 600; frame++) {
+      const E = packEmitters([source], frame / 60);
+      live.add(E.words[13]! & 255);
+      casts.add(plantCasts(1, 192, 225, undefined, E).join());
+    }
+    expect(live.size, kind).toBeGreaterThan(1);
+    expect(casts.size, kind).toBe(1);
+  }
+});
+
+test("Void dims distant plants and ramps open soil without steering shadows", () => {
+  const instances = [
+    { ...flower("Void", 40), footY: 280 },
+    { ...flower("", 350), footY: 145 },
+  ];
+  const E = packEmitters(instances, 0);
+  const casts = plantCasts(1, 350, 145, undefined, E);
+  expect(casts).toEqual([0x008e96b8, 0, 0, 0]);
+  const out = { key: 0, shade: 0, tint: 0 };
+  emitPlant(out, 350, 130, 145, 0, 0, 15, 4, 0, casts[3]!, E.words);
+  expect(out.shade).toBe(71);
+  const { pixels } = render(instances, E);
+  const index = Math.trunc(view.height * 0.34) * view.width + 225;
+  expect(pixels[index]).toBe(soil);
+  expect(pixels[index + 8 * view.width]).toBe(mixInk(soil, PALETTE[6]!, 35));
+  expect(pixels[index + 16 * view.width]).toBe(mixInk(soil, PALETTE[6]!, 71));
+});
+
 test("selection glow cannot project, and the archival shadow still darkens soil exactly once", () => {
   const p = { ...flower(), glow: 1 };
   expect(packEmitters([p], 4)).toBe(NO_EMITTERS);
@@ -72,7 +180,7 @@ test("Solar lights the facing edge and casts the silhouette away from its source
   const E = packEmitters([flower("Solar", 100)], 0).words;
   function edge(face: number) {
     const out = { key: 0, shade: 0, tint: 0 };
-    emitPlant(out, 192, E[9]!, 225, 0, face, 15, 4, 0, 0, 1, E);
+    emitPlant(out, 192, E[9]!, 225, 0, face, 15, 4, 0, 0x100, E);
     return out;
   }
   expect(edge(8).key).toBeGreaterThan(edge(0).key);
@@ -91,11 +199,12 @@ test("second and third casts fade to zero at a swap without changing the dominan
     );
     return plantCasts(3, 192, 225, undefined, E);
   }
-  const before = casts(283),
+  const before = casts(282),
     tie = casts(284),
-    after = casts(285);
+    after = casts(286);
   const density = (word: number) => (word >> 16) & 255;
-  expect(density(tie[1]!)).toBeGreaterThan(50);
+  expect(density(tie[0]!)).toBe(190);
+  expect(density(tie[1]!)).toBe(38);
   expect(density(tie[2]!)).toBe(0);
   expect(before[2]! >> 24).not.toBe(after[2]! >> 24);
   for (const side of [before, after]) {
@@ -159,12 +268,12 @@ test("moving a source refreshes unoccluded soil and the receiver's shadow", () =
     a.visibility.some((v, i) => v === 2 && b.visibility[i] === 0),
   ).toBeTrue();
 });
-test("ABI 2 is rejected even when all kernel exports exist", async () => {
+test("ABI 3 is rejected even when all kernel exports exist", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   const fallback = await loadKernels(async () => ({
     ...blood,
-    bk_abi: () => 2,
+    bk_abi: () => 3,
   }));
   expect(fallback).toEqual({});
   expect(getKernels().blood).toBe(blood);
@@ -226,7 +335,7 @@ test("discharges fade, respect reduced motion and keep a scene below three flash
       if (age > 0.3) expect(flash).toBeLessThan(26);
     } else expect(flash).toBe(0);
     const E = packEmitters(instances, time).words,
-      bright = E[13] === 250 || E[21] === 250;
+      bright = (E[13]! & 255) === 250 || (E[21]! & 255) === 250;
     if (bright && !wasBright) {
       expect(time - previous).toBeGreaterThan(0.48);
       previous = time;
@@ -236,7 +345,9 @@ test("discharges fade, respect reduced motion and keep a scene below three flash
   }
   expect(peaks).toBeGreaterThan(2);
   const reduced = packEmitters(instances, 3, 0, 0, true).words;
-  expect([reduced[1], reduced[13], reduced[21]]).toEqual([0, 60, 40]);
+  expect([reduced[1], reduced[13]! & 255, reduced[21]! & 255]).toEqual([
+    0, 60, 40,
+  ]);
 });
 test("pattern-only bioluminescence glows and merged effects override only populated channels", () => {
   const edited = parsePlantTraits(
@@ -265,6 +376,6 @@ ornamentation:
     ambience: { ...edited.ambience, aura: "" },
   };
   const E = packEmitters([bio], 0).words;
-  expect(E[13]).toBe(150);
+  expect(E[13]).toBe(150 | (150 << 16));
   expect(E[12]! >>> 0).toBe(edited.ambience.bioColor);
 });

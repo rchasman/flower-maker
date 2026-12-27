@@ -27,6 +27,7 @@ export {
   EMITTER_WORDS,
   PLANT_KEY,
   falloff,
+  reach,
   turnAt,
   emitInk,
   emitGround,
@@ -35,6 +36,9 @@ export {
   type EmitterSet,
   type Incident,
 } from "./projection.ts";
+
+if (PRISM_INKS.length !== 5)
+  throw new Error("Emitter ABI requires five prism inks");
 
 // Use nominal strength for selection, never a momentary flash or flicker.
 const sources: Record<AuraKind, [base: number, radius: number, mode: number]> =
@@ -115,6 +119,11 @@ export function packEmitters(
   words[0] = chosen.length;
   words[1] = reduced ? 0 : Math.floor(time * 24) & 255;
   words.set(PRISM_INKS, 2);
+  let T = 0,
+    dark = 0,
+    R = 0,
+    G = 0,
+    B = 0;
   for (const [i, { p, index, kind }] of chosen.entries()) {
     const a = p.ambience!,
       { growth, plate, seed } = p,
@@ -141,12 +150,34 @@ export function packEmitters(
     else if (kind === "Flame") strength = light.strength;
     else if (!reduced && (kind === "Electric" || kind === "Storm"))
       strength += Math.round(((250 - base) * flashAt(time, p, chosen)) / 255);
-    words[k + 5] =
-      clamp(Math.round(strength * growth * p.alpha), 0, 255) | (mode << 8);
+    const nominal = kind === "Electric" || kind === "Storm" ? 112 : base;
+    const scale = growth * p.alpha;
+    const live = clamp(Math.round(strength * scale), 0, 255);
+    const steady = kind ? clamp(Math.round(nominal * scale), 0, 255) : live;
+    words[k + 5] = live | (mode << 8) | (steady << 16);
+    if (mode === SINK) dark += steady;
+    else {
+      const inks = mode === SPECTRAL ? PRISM_INKS : [words[k + 4]!];
+      const weight = steady / inks.length;
+      for (const ink of inks) {
+        R += (ink & 255) * weight;
+        G += ((ink >> 8) & 255) * weight;
+        B += ((ink >> 16) & 255) * weight;
+      }
+      T += steady;
+      if (kind === "Moonlight") dark += steady >> 1;
+    }
     const r = clamp(Math.round(radius * (0.4 + 0.6 * growth)), 16, 320);
     words[k + 6] = r * r;
     words[k + 7] = Math.trunc(16777216 / (r * r));
     owners[i] = index;
   }
+  const L = Math.min(56, T >> 2),
+    K = Math.min(72, (dark * 3) >> 3),
+    W = L + K;
+  const ch = (sum: number) =>
+    W ? Math.trunc((L * (T ? sum / T : 0) + K * 4) / W) : 0;
+  words[1] = words[1]! | (K << 8);
+  words[7] = (W << 24) | (ch(B) << 16) | (ch(G) << 8) | ch(R);
   return { words, owners };
 }

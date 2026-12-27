@@ -184,6 +184,7 @@ export function DesignerView({
       if (cancelled) return;
       simRef.current = sim;
       unwire = wireToWasm(conn, sim, {
+        wiltOut: sid => canvasRef.current?.wiltOut(sid),
         setArrangement: (sid, flowers, meta) =>
           canvasRef.current?.setArrangement(sid, flowers, meta),
       });

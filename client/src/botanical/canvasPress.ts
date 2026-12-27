@@ -463,21 +463,8 @@ function resolve(
     (active ? (pulse * 72) >> 8 : 0) -
     ((e * 300) >> 8);
   const outlined = (m & 4) !== 0 && delta0 >= 0;
-  if (receiver)
-    emitPlant(
-      incident,
-      x,
-      y,
-      footY,
-      u,
-      face,
-      edge,
-      organ,
-      grain,
-      receiver & 255,
-      receiver >> 8,
-      E,
-    );
+  if (E[0]!)
+    emitPlant(incident, x, y, footY, u, face, edge, organ, grain, receiver, E);
   const { key, shade, tint } = incident;
   const delta = delta0 + ((shade * 220) >> 8) - ((key * 300) >> 8);
   const step =
@@ -520,7 +507,7 @@ function splatShadow(
   const { width, height } = view,
     { growth, seed } = p;
   const alpha = Math.ceil(p.alpha * 256 - 0.5);
-  const horizon = Math.max(Math.trunc((height * 34) / 100), footY - 3);
+  const horizon = Math.trunc((height * 34) / 100);
   const { left, top, right, bottom } = instanceBounds(p);
   const { words, fields } = engravedPlate(plate, seed, p.ambience?.bioPattern);
   for (let slot = 0; slot < 3; slot++) {
@@ -528,7 +515,7 @@ function splatShadow(
       density = (word >> 16) & 255;
     if (!density) continue;
     const shX = (word & 255) - 128,
-      shY = (word >> 8) & 255,
+      shY = ((word >> 8) & 255) - 128,
       bit = (word >> 24) & 15,
       spectral = word >> 28;
     for (let v = top; v < bottom; v++) {
@@ -652,7 +639,14 @@ export function composeReference(
       let c = ground[index]!;
       if (key & 0x1ff) c = mixInk(c, PALETTE[6]!, 168);
       if (light[0]! >= 2) c = groundLight(c, x, y, light);
-      if (y >= horizon && E[0]!) c = emitGround(c, x, y, key, E);
+      if (y >= horizon && E[0]!) {
+        const ambient = (E[7]! >>> 24) & 255;
+        if (ambient) {
+          const w = (ambient * Math.min(16, y - horizon)) >> 4;
+          c = mixInk(c, E[7]! >>> 0, key & 0x1ff ? w >> 2 : w);
+        }
+        c = emitGround(c, x, y, key, E);
+      }
       outPixels[index] = c;
     }
   if (!frame.marks) return;

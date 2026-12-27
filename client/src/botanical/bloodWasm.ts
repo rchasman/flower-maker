@@ -6,7 +6,7 @@ export function getKernels() {
 export function setKernels(kernels: BotanicalKernels) {
   active = kernels;
 }
-export const ABI = 3;
+export const ABI = 4;
 type NumericExport = (...args: number[]) => number;
 
 function isFunction(value: unknown): value is NumericExport {

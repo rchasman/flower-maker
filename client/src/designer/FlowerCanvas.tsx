@@ -28,6 +28,12 @@ import {
   parsePlantTraits,
   type PlantTraits,
 } from "../botanical/traits.ts";
+import { vesselLayout } from "../botanical/vessel.ts";
+import {
+  WILT_DURATION_MS,
+  wiltKinematics,
+  wiltTraits,
+} from "../botanical/wilt.ts";
 import { tryCreateWebGpuPress } from "../botanical/webgpuPress.ts";
 import {
   WindState,
@@ -50,6 +56,7 @@ import { createGrowthLabels } from "./growthLabels.ts";
 
 type RenderFlower = FlowerRenderData;
 export interface FlowerCanvasHandle {
+  wiltOut(sid: number): void;
   updateFlowers(pool: readonly RenderFlower[], count: number): void;
   setOntogeny(targets: ReadonlyMap<number, number>): void;
   setSpecMap(specs: Map<number, string>): void;
@@ -109,6 +116,14 @@ type Plant = {
   seen: number;
 };
 
+type DyingPlant = Pick<Plant, "foot" | "base" | "placement" | "bucket"> & {
+  constituentsBase: Placement["constituents"];
+  baseBend: number;
+  initialGrowth: number;
+  startedAt: number;
+  shedStart: number;
+};
+
 function petalColor(traits: PlantTraits) {
   const { r, g, b } = unpackRgb(traits.ramps[9]!);
   return (r << 16) | (g << 8) | b;
@@ -117,6 +132,7 @@ function petalColor(traits: PlantTraits) {
 function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   const cache = new PlateCache();
   const plants = new Map<number, Plant>();
+  const dying = new Map<number, DyingPlant>();
   const arrangements = new Map<
     number,
     NonNullable<ReturnType<typeof bouquet>>
@@ -169,6 +185,34 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   }
 
   const handle: FlowerCanvasHandle = {
+    wiltOut(sid) {
+      const plant = plants.get(sid);
+      if (!plant || reduced.matches) return;
+      if (drag?.sid === sid) cancelDrag();
+      const { foot, placement } = plant;
+      const startedAt = performance.now();
+      const constituentsBase = placement.constituents?.slice();
+      dying.set(sid, {
+        foot: { ...foot },
+        base: placement.traits,
+        placement: {
+          ...placement,
+          constituents: constituentsBase,
+          adornment: structuredClone(placement.adornment),
+          glow: 0,
+        },
+        constituentsBase,
+        baseBend: placement.bend ?? 0,
+        initialGrowth: placement.growth ?? foot.scale,
+        startedAt,
+        bucket: 0,
+        shedStart: startedAt + WILT_DURATION_MS * 0.08,
+      });
+      plants.delete(sid);
+      pending.delete(plant);
+      arrangements.delete(sid);
+      dirty = true;
+    },
     updateFlowers(pool, count) {
       // The simulation reuses its slots. Only the active prefix belongs to this tick.
       revision++;
@@ -176,6 +220,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         const f = pool[i]!,
           sid = f.sid,
           existing = plants.get(sid);
+        if (dying.has(sid)) continue;
         if (existing) {
           Object.assign(existing.foot, f);
           existing.seen = revision;
@@ -379,10 +424,42 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         !reduced.matches && age < 1 ? 0.45 * Math.sin(Math.PI * age) ** 2 : 0;
       p.glow = Math.max(burst, (glowUntil - now) / MERGE_GLOW_DURATION);
     }
+    for (const [sid, d] of dying) {
+      const progress = (now - d.startedAt) / WILT_DURATION_MS;
+      if (progress >= 1 || reduced.matches) {
+        dying.delete(sid);
+        dirty = true;
+        continue;
+      }
+      const { wilt, alpha, growth, sag } = wiltKinematics(
+        progress,
+        d.base.seed,
+      );
+      const bucket = Math.round(wilt * 16);
+      const p = d.placement;
+      if (bucket !== d.bucket) {
+        d.bucket = bucket;
+        p.traits = wiltTraits(d.base, bucket / 16);
+        p.constituents = d.constituentsBase?.map(c =>
+          wiltTraits(c, bucket / 16),
+        );
+        dirty = true;
+      }
+      p.x = roundFoot(d.foot.x * ratioX, p.x);
+      p.y = roundFoot(d.foot.y * ratioY, p.y);
+      p.scale = depthScale(bed, d.foot.y, p.scale);
+      p.alpha = alpha;
+      p.growth = d.initialGrowth * growth;
+      p.bend = d.baseBend + sag;
+      p.pulse = breathing(p.traits.seed, p.traits.ambience);
+    }
     if (dirty) {
       // Expand at unit bend once to retain the exact per-stem amplitudes and rigid vessels.
       instances = expandInstances(
-        Array.from(plants.values(), p => ({ ...p.placement, bend: 1 })),
+        [...plants.values(), ...dying.values()].map(p => ({
+          ...p.placement,
+          bend: 1,
+        })),
         cache,
       );
       amplitudes = instances.map(instance => instance.bend);
@@ -393,20 +470,37 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       gustBursts: BloomBurst[] = [];
     for (let i = 0; i < instances.length; i++) {
       const instance = instances[i]!;
-      const {
-        placement: p,
-        bloomStart,
-        gustStart,
-      } = plants.get(Number(instance.id))!;
+      const sid = Number(instance.id);
+      const live = plants.get(sid);
+      const fading = dying.get(sid);
+      const p = live?.placement ?? fading?.placement;
+      if (!p) continue;
+      if (fading) {
+        instance.alpha = p.alpha ?? 1;
+        instance.growth = p.growth ?? 1;
+        // Keep stems seated in the shrinking vessel between plate changes.
+        if (
+          p.constituents &&
+          (instance.part === "rear" || instance.part === "front")
+        ) {
+          const { mouthY } = vesselLayout(
+            p.adornment,
+            p.constituents.length,
+            p.scale ?? 1,
+          );
+          instance.footY = p.y + roundFoot(mouthY * instance.growth);
+        }
+      }
       instance.pulse = p.constituents?.length
         ? breathing(instance.seed, instance.ambience)
         : p.pulse;
       instance.glow = p.glow ?? 0;
       instance.bend = (p.bend ?? 0) * amplitudes[i]!;
-      const age = now - bloomStart;
-      const gustAge = now - gustStart;
+      const age = now - (live?.bloomStart ?? -Infinity);
+      const gustAge = now - (live?.gustStart ?? fading?.shedStart ?? -Infinity);
       // Only the lead bloom sheds pollen, even in a multi-stem arrangement.
       const gust =
+        gustAge >= 0 &&
         gustAge < GUST_DURATION &&
         (instance.part === "single" || instances[i - 1]?.part === "back");
       if (
@@ -437,6 +531,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         if (gust)
           gustBursts.push({
             ...crown,
+            y: crown.y + (fading ? up * (gustAge / GUST_DURATION) ** 2 : 0),
             age: gustAge / 1000,
             seed: seed ^ 0x54ad,
           });
@@ -579,7 +674,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     pointer = position(e);
     const { x, y } = pointer;
     const hit = pickInstance(
-      instances,
+      instances.filter(instance => plants.has(Number(instance.id))),
       x * ratioX,
       y * ratioY,
       frame.shakeX,
@@ -697,6 +792,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     else if (
       dirty ||
       plants.size ||
+      dying.size > 0 ||
       labels.size > 0 ||
       effects.length ||
       lightMode !== (props().lightMode ?? "archival") ||
@@ -719,6 +815,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       stage.removeEventListener("pointerup", up);
       stage.removeEventListener("pointercancel", up);
       stage.removeEventListener("lostpointercapture", up);
+      dying.clear();
       labels.destroy();
       press.destroy();
     },
