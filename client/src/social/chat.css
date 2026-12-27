@@ -97,4 +97,21 @@
   .nick--11 {
     color: #f1d2bc;
   }
+
+  @media (max-width: 1023px) {
+    .garden-presence {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+      padding: var(--space-1) var(--space-3);
+      overflow-x: auto;
+      white-space: nowrap;
+      font-size: 0.8125rem;
+    }
+
+    .garden-presence__names {
+      flex-wrap: nowrap;
+      margin-top: 0;
+    }
+  }
 }

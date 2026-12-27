@@ -83,7 +83,7 @@
     }
 
     .gardens__online {
-      margin-right: auto;
+      flex-basis: 100%;
     }
   }
 
@@ -94,13 +94,14 @@
     image-rendering: pixelated;
   }
 
-  @media (max-width: 380px) {
-    .gardens__online {
-      width: 100%;
+  @media (max-width: 1023px) {
+    .gardens {
+      padding-block: var(--space-6) var(--space-8);
     }
 
     .gardens__grid {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+      gap: var(--space-4);
     }
   }
 }
