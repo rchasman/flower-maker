@@ -176,8 +176,8 @@ export function wireToWasm(
   const onInsert = (_ctx: unknown, session: FlowerSession) => {
     if (!isShown(session)) return;
     pushArrangement(session.id);
-    const spec = specOf(session.id);
-    if (spec) place(session, spec);
+    // WASM requires a YAML mapping. The first real spec updates this body in place.
+    place(session, specOf(session.id) || "name: Sprout\n");
   };
   const onUpdate = (_ctx: unknown, old: FlowerSession, next: FlowerSession) => {
     if (isVariant(next.status, "Complete")) {

@@ -1,3 +1,4 @@
+import type { GrowthMeta } from "../ai/generateFlower.ts";
 import { clamp } from "../botanical/raster.ts";
 import { plantRadius } from "../canvas/garden.ts";
 import { YamlReadout } from "./yamlReadout.ts";
@@ -10,6 +11,7 @@ interface Point {
 interface Frame {
   plants: ReadonlyMap<number, { foot: Point; onto: number }>;
   targets: ReadonlyMap<number, number>;
+  growthMeta?: ReadonlyMap<number, GrowthMeta>;
   specs: ReadonlyMap<number, string>;
   now: number;
   dt: number;
@@ -65,8 +67,18 @@ class Label {
     this.rows = div(this.node, "growth-label__rows");
   }
 
-  stream(source: string, complete: boolean, now: number, flush: boolean) {
-    if (source !== this.source || complete !== this.complete) {
+  stream(
+    source: string,
+    complete: boolean,
+    now: number,
+    flush: boolean,
+    meta: GrowthMeta | undefined,
+    onto: number,
+  ) {
+    if (meta) {
+      this.source = undefined;
+      this.readout.ingestGuided(source, complete, meta, onto);
+    } else if (source !== this.source || complete !== this.complete) {
       this.source = source;
       this.complete = complete;
       this.readout.ingest(source, complete);
@@ -174,7 +186,8 @@ export function createGrowthLabels(stage: HTMLElement) {
   function update(frame: Frame) {
     const { plants, targets, specs, now, localSids, heldSid, reduced } = frame;
     for (const [sid, target] of targets)
-      if (target < 1 && plants.has(sid)) order.add(sid);
+      if (plants.has(sid) && (target < 1 || plants.get(sid)!.onto < 0.99))
+        order.add(sid);
     if (!order.size) return;
     const local = (sid: number) => !localSids || localSids.has(sid);
     const newest = Array.from(order).reverse();
@@ -186,10 +199,11 @@ export function createGrowthLabels(stage: HTMLElement) {
     for (const sid of order) {
       const plant = plants.get(sid);
       const growing = (targets.get(sid) ?? 1) < 1;
+      const active = growing || (plant !== undefined && plant.onto < 0.99);
       if (!shown.has(sid)) remove(sid);
       let label = labels.get(sid);
       if (!label) {
-        if (!growing || !plant) order.delete(sid);
+        if (!active || !plant) order.delete(sid);
         else if (shown.has(sid)) {
           label = new Label(layer);
           labels.set(sid, label);
@@ -206,8 +220,8 @@ export function createGrowthLabels(stage: HTMLElement) {
         continue;
       }
       label.vanishedAt = undefined;
-      if (growing) label.doneAt = undefined;
-      else if (plant.onto >= 0.99) label.doneAt ??= now;
+      if (active) label.doneAt = undefined;
+      else label.doneAt ??= now;
       const age = now - (label.doneAt ?? Infinity);
       if (age >= 1700) {
         remove(sid);
@@ -224,7 +238,9 @@ export function createGrowthLabels(stage: HTMLElement) {
         specs.get(sid) ?? "",
         !growing,
         now,
-        reduced || label.doneAt !== undefined,
+        reduced || !active,
+        frame.growthMeta?.get(sid),
+        plant.onto,
       );
       place(label, plant.foot, compact ? COMPACT_H : H, placed, frame);
     }

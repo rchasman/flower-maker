@@ -8,8 +8,14 @@ export type Answer = { id: string; value: string | boolean };
 export type Snapshot = {
   stage: 1 | 2;
   answers: Answer[];
+  asked?: string[];
   spec: string;
   done: boolean;
+};
+
+export type GrowthMeta = {
+  stage: 1 | 2;
+  answers: readonly Answer[];
 };
 
 type GenerationLine = Snapshot | { error: string };

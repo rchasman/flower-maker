@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import type { FlowerSession } from "./types.ts";
 import { Identity, Timestamp } from "spacetimedb";
 import * as connection from "./connection.ts";
 import {
+  wireToWasm,
   gardenBed,
   sessionDeleteHandler,
   setCanvasViewport,
@@ -78,4 +80,57 @@ describe("garden bed positions", () => {
     ]);
     expect(bed.top).toBeGreaterThan(812 * 0.3);
   });
+});
+
+test("an inserted design has a simulation body before its first spec", () => {
+  const owner = new Identity(1n);
+  const identity = spyOn(connection, "getMyIdentity").mockReturnValue(owner);
+  let insert: (ctx: unknown, session: FlowerSession) => void;
+  const table = {
+    iter: () => [],
+    onInsert() {},
+    onUpdate() {},
+    onDelete() {},
+    removeOnInsert() {},
+    removeOnUpdate() {},
+    removeOnDelete() {},
+  };
+  const db = {
+    flowerSession: {
+      ...table,
+      onInsert(handler: typeof insert) {
+        insert = handler;
+      },
+    },
+    flowerSpec: { ...table, sessionId: { find: () => null } },
+    partOverride: table,
+  };
+  const bodies: [bigint, string][] = [];
+  const sim = {
+    set_bed() {},
+    flower_count: () => 0,
+    upsert_flower(id: bigint, spec: string) {
+      bodies.push([id, spec]);
+    },
+  };
+  // @ts-expect-error Only the table callbacks and simulation methods used on insert are needed.
+  const unwire = wireToWasm({ db }, sim, { setArrangement() {} });
+  try {
+    insert!(null, {
+      id: 7n,
+      owner,
+      createdAt: new Timestamp(0n),
+      prompt: "rose",
+      canvasX: 50,
+      canvasY: 50,
+      arrangementLevel: 1,
+      flowerCount: 1,
+      generation: 0,
+      status: { tag: "Designing" },
+    });
+    expect(bodies).toEqual([[7n, "name: Sprout\n"]]);
+  } finally {
+    unwire();
+    identity.mockRestore();
+  }
 });

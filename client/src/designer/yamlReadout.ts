@@ -1,3 +1,11 @@
+import {
+  answerBandAndPaths,
+  BAND_THRESHOLDS,
+  matchAnswerPaths,
+  pathBand,
+} from "../ai/answerPaths.ts";
+import type { GrowthMeta } from "../ai/generateFlower.ts";
+
 export interface YamlRow {
   path: string;
   parent: string;
@@ -87,6 +95,10 @@ interface Note extends DisplayRow {
 
 const WINDOW_ROWS = 16;
 
+function displayable(path: string) {
+  return path !== "name" && path !== "species" && !path.startsWith("taxonomy.");
+}
+
 export class YamlReadout {
   title = "";
   rows: readonly DisplayRow[] = [];
@@ -97,18 +109,98 @@ export class YamlReadout {
   private changed = false;
   private lastEmit?: number;
 
+  private guided?: { source: string; complete: boolean; meta: GrowthMeta };
+  private pendingByBand = BAND_THRESHOLDS.map(() => new Set<string>());
+  private released = new Map<string, string>();
+
   ingest(source: string, complete: boolean) {
+    this.guided = undefined;
+    this.released.clear();
+    for (const pending of this.pendingByBand) pending.clear();
     const next = outlineYaml(source, complete);
+    const previous = this.source;
+    this.updateSource(next);
+    for (const [path, row] of next) {
+      if (displayable(path) && row.text !== previous.get(path)?.text)
+        this.queue.add(path);
+    }
+  }
+
+  ingestGuided(
+    source: string,
+    complete: boolean,
+    meta: GrowthMeta,
+    onto: number,
+  ) {
+    const last = this.guided;
+    // Frames advance the reveal clock without lexing the same snapshot again.
+    if (
+      !last ||
+      last.source !== source ||
+      last.complete !== complete ||
+      last.meta.stage !== meta.stage ||
+      last.meta.answers !== meta.answers
+    ) {
+      const rows = outlineYaml(source, complete);
+      if (meta.stage === 1) {
+        for (const { id, value } of meta.answers) {
+          const { band, prefixes } = answerBandAndPaths(id);
+          if (band !== 0 || (id === "template" && value === "none")) continue;
+          const path = prefixes[0]!;
+          rows.set(path, { path, parent: "lineage", text: `${id}: ${value}` });
+        }
+      } else {
+        // A fast second batch can arrive before lineage notes have drained.
+        for (const [path, row] of this.source)
+          if (path.startsWith("lineage.")) rows.set(path, row);
+      }
+      const matches = new Map(
+        matchAnswerPaths(rows, meta.answers).map(({ path, band }) => [
+          path,
+          band,
+        ]),
+      );
+      for (const path of this.released.keys())
+        if (!rows.has(path)) this.released.delete(path);
+      // Rebuild pending sets in YAML order, retaining earlier decisions even
+      // when a later snapshot only carries the newest answers.
+      const pending = BAND_THRESHOLDS.map(() => new Set<string>());
+      for (const [path, row] of rows) {
+        if (!displayable(path) || this.released.get(path) === row.text)
+          continue;
+        const band = matches.get(path) ?? pathBand(path);
+        const changed =
+          last?.source && row.text !== this.source.get(path)?.text;
+        if (
+          meta.stage === 1
+            ? band === 0
+            : matches.has(path) ||
+              changed ||
+              this.pendingByBand[band]!.has(path)
+        ) {
+          pending[band]!.add(path);
+        }
+      }
+      this.pendingByBand = pending;
+      this.updateSource(rows);
+      this.guided = { source, complete, meta };
+    }
+    for (const [band, pending] of this.pendingByBand.entries()) {
+      if (onto < 0.98 && onto < BAND_THRESHOLDS[band]!) break;
+      for (const path of pending) {
+        this.queue.add(path);
+        this.released.set(path, this.source.get(path)!.text);
+      }
+      pending.clear();
+    }
+  }
+
+  private updateSource(next: Map<string, YamlRow>) {
     const title = titleOf(next.get("name"));
     this.changed ||= title !== this.title;
     this.title = title;
     for (const path of this.queue) if (!next.has(path)) this.queue.delete(path);
     if (!this.queue.size) this.lastEmit = undefined;
-    for (const [path, row] of next) {
-      if (path === "name" || path === "species" || path.startsWith("taxonomy."))
-        continue;
-      if (row.text !== this.source.get(path)?.text) this.queue.add(path);
-    }
     this.source = next;
     if (this.visible.some(row => !next.has(row.path))) {
       this.visible = this.visible.filter(row => next.has(row.path));

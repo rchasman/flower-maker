@@ -54,6 +54,40 @@ describe("stageOneQuestions", () => {
 describe("stageTwoQuestions", () => {
   const iris = FAMILIES.Iridaceae;
 
+  test("asks every available trait in developmental order, gates before details", () => {
+    const ids = Object.keys(stageTwoQuestions(FAMILIES.Invented, "invented"));
+    expect(ids.toSorted()).toEqual([...STAGE_TWO_IDS].sort());
+    const milestones = [
+      "stem_height",
+      "has_thorns",
+      "thorn_shape",
+      "leaf_shape",
+      "leaf_variegation",
+      "variegation_color",
+      "bracts",
+      "bract_color",
+      "leaf_count_class",
+      "inflorescence_kind",
+      "bud_count_class",
+      "sepal_color",
+      "petal_count_class",
+      "outer_shape",
+      "outer_base_color",
+      "pattern_kind",
+      "pattern_color",
+      "life_stage",
+      "stamen_prominence",
+      "dewdrops",
+      "particle_kind",
+      "particle_color",
+      "aura_kind",
+      "aura_color",
+      "pollen_drift",
+      "nectary_glow",
+    ];
+    expect(ids.filter(id => milestones.includes(id))).toEqual(milestones);
+  });
+
   test("every question is about `request` and offers only legal options", () => {
     FLOWER_FAMILIES.flatMap(key =>
       STRANGENESS.map(strangeness => ({ profile: FAMILIES[key], strangeness })),

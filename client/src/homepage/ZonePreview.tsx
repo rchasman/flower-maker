@@ -5,7 +5,7 @@ import { composeFrame } from "../botanical/canvasPress.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import { expandInstances, type Placement } from "../botanical/placement.ts";
 import { PlateCache } from "../botanical/plates.ts";
-import { parsePlantTraits } from "../botanical/traits.ts";
+import { atOnto, parsePlantTraits } from "../botanical/traits.ts";
 import { BED_TOP, bouquet } from "../canvas/garden.ts";
 import type {
   ArrangementFlower,
@@ -15,6 +15,7 @@ import type { FlowerSession, FlowerSpec } from "../spacetime/types.ts";
 
 export interface ZonePreviewProps {
   sessions: readonly FlowerSession[];
+  growthBySessionId?: ReadonlyMap<string, number>;
   specBySessionId: Map<string, FlowerSpec>;
   constituentMap: Map<string, ArrangementFlower[]>;
   arrangementMetaMap: Map<string, ArrangementMeta>;
@@ -64,12 +65,13 @@ function layout(
       ? (Math.floor(i / cols) + 0.5) / rows
       : Number(s.canvasY) / 100;
     const group = bouquet(constituentMap.get(id), arrangementMetaMap.get(id));
+    const onto = data.growthBySessionId?.get(id) ?? 1;
     const traits =
       group?.constituents[0] ??
       parsePlantTraits(specBySessionId.get(id)?.spec, Number(s.id));
     return {
       id,
-      traits,
+      traits: onto < 1 ? atOnto(traits, onto) : traits,
       ...group,
       scale: scale * (count === 1 ? 1 : 0.86 + 0.14 * v),
       x: pad + u * (width - 2 * pad),
@@ -220,6 +222,7 @@ export function ZonePreview(props: ZonePreviewProps) {
   }, [
     props.sessions,
     props.specBySessionId,
+    props.growthBySessionId,
     props.constituentMap,
     props.arrangementMetaMap,
   ]);

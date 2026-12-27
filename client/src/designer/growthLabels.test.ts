@@ -226,3 +226,72 @@ test("repeated color groups keep their headers next to the right values", () => 
   ]);
   expect(rows.children[0]).toBe(first);
 });
+
+test("a finished batch follows the shoot, flushing and starting the hold only at bloom", () => {
+  const { plants, targets, specs, draw, layer } = garden();
+  const plant = plants.get(1)!;
+  specs.clear();
+  draw(0, { growthMeta: new Map([[1, { stage: 1, answers: [] }]]) });
+  targets.set(1, 1);
+  specs.set(
+    1,
+    `name: Dawn Star
+structure:
+  stem:
+    height: 0.6
+    internode_length: 0.5
+  buds:
+    - size: 0.3
+foliage:
+  leaves:
+    - shape: Oval
+petals:
+  layers:
+    - shape: Round
+aura:
+  kind: Halo
+  color:
+    r: 1`,
+  );
+  const answers = [
+    "aura_kind",
+    "aura_color",
+    "outer_shape",
+    "leaf_shape",
+    "bud_count_class",
+    "stem_height",
+  ].map(id => ({ id, value: "chosen" }));
+  function frame(now: number, onto: number) {
+    plant.onto = onto;
+    draw(now, { growthMeta: new Map([[1, { stage: 2, answers }]]) });
+  }
+  frame(0, 0.28);
+  const label = layer.children[0]!;
+  const rows = () =>
+    label
+      .child("growth-label__rows")
+      .children.filter(row => row.dataset.header === undefined)
+      .map(row => row.textContent.trim());
+  expect(rows()).toEqual([]);
+  const expected: string[] = [];
+  function reveal(now: number, onto: number, line: string) {
+    frame(now, onto);
+    frame(now + 60, onto);
+    expected.push(line);
+    expect(rows()).toEqual(expected);
+    expect(label.dataset.state).toBe("active");
+  }
+  reveal(0, 0.28, "height: 0.6");
+  reveal(500, 0.45, "shape: Oval");
+  reveal(1000, 0.6, "size: 0.3");
+  reveal(1500, 0.75, "shape: Round");
+  reveal(2000, 0.9, "kind: Halo");
+  frame(2061, 0.99);
+  expect(rows()).toEqual([...expected, "r: 1"]);
+  frame(3260, 1);
+  expect(label.dataset.state).toBe("active");
+  frame(3261, 1);
+  expect(label.dataset.state).toBe("leaving");
+  frame(3761, 1);
+  expect(layer.children).toHaveLength(0);
+});

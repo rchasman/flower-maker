@@ -68,6 +68,9 @@ export function handleGenerateWith(
       const abort = new AbortController();
       const snapshots = generateFlower({
         source: sourceFor(body.model),
+        oneShot: body.model === JEV_MODEL,
+        speculative:
+          body.model === JEV_MODEL && body.template_name !== undefined,
         prompt: body.prompt,
         templateName: body.template_name,
         salt: body.salt,
