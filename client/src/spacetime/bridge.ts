@@ -113,6 +113,7 @@ export function toServerPosition(x: number, y: number): [number, number] {
 
 /** What the garden canvas needs to hear from the database besides the simulation. */
 export type CanvasEvents = {
+  wiltOut?: (sid: number) => void;
   /** an arrangement's flowers or AI meta changed; empty flowers for a single flower */
   setArrangement(
     sid: number,
@@ -123,6 +124,16 @@ export type CanvasEvents = {
 
 const isShown = (session: FlowerSession): boolean =>
   isVariant(session.status, "Designing") && isMySession(session);
+
+export function sessionDeleteHandler(
+  sim: Pick<GardenSim, "remove_flower">,
+  canvas: Pick<CanvasEvents, "wiltOut">,
+) {
+  return (_ctx: unknown, session: FlowerSession) => {
+    if (isShown(session)) canvas.wiltOut?.(Number(session.id));
+    sim.remove_flower(session.id);
+  };
+}
 
 /// Wire SpacetimeDB table callbacks to the WASM simulation and the canvas.
 /// The SDK applies a whole transaction to its cache before any callback
@@ -178,9 +189,7 @@ export function wireToWasm(
     const [x, y] = resolvePosition(next, 0, 1);
     sim.set_body_position(next.id, x, y);
   };
-  const onDelete = (_ctx: unknown, session: FlowerSession) => {
-    sim.remove_flower(session.id);
-  };
+  const onDelete = sessionDeleteHandler(sim, canvas);
 
   const onSpec = (_ctx: unknown, spec: FlowerSpec) => {
     const session = conn.db.flowerSession.id.find(spec.sessionId);
@@ -189,8 +198,11 @@ export function wireToWasm(
   };
   const onSpecUpdate = (ctx: unknown, _old: FlowerSpec, next: FlowerSpec) =>
     onSpec(ctx, next);
-  const onOverride = (_ctx: unknown, row: FlowerPartOverride) =>
-    pushArrangement(row.sessionId);
+  const onOverride = (_ctx: unknown, row: FlowerPartOverride) => {
+    // Cascading deletes must not strip a bouquet before its session snapshot.
+    if (conn.db.flowerSession.id.find(row.sessionId))
+      pushArrangement(row.sessionId);
+  };
   const onOverrideUpdate = (
     ctx: unknown,
     _old: FlowerPartOverride,
