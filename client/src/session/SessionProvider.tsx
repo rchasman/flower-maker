@@ -12,6 +12,9 @@ import { useSpacetimeDB, useUsers } from "../spacetime/hooks.ts";
 import {
   getMyIdentity,
   getSavedAnonIdentityHex,
+  getSavedGardenerName,
+  hasSavedAnonToken,
+  saveGardenerName,
   clearSavedAnonIdentity,
   disconnect,
 } from "../spacetime/connection.ts";
@@ -25,6 +28,10 @@ interface SessionContext {
   myUser: User | null;
   /** A visitor with a stored OIDC session, which auth has yet to rehydrate. */
   authRestoring: boolean;
+  /** A visitor who already had a saved garden token on page load. */
+  returningSession: boolean;
+  /** Saved display name from a prior visit, for greeting while reconnecting. */
+  savedName: string | null;
   /** A signed-in visitor whose anonymous flowers are still being claimed. */
   claimPending: boolean;
 }
@@ -35,6 +42,8 @@ const Ctx = createContext<SessionContext>({
   identityHex: null,
   myUser: null,
   authRestoring: false,
+  returningSession: false,
+  savedName: null,
   claimPending: false,
 });
 
@@ -58,6 +67,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const oidcToken = auth.user?.id_token;
   const claimAttempted = useRef(false);
+  // Read before connect() writes a fresh anonymous token for a first-time visitor.
+  const returningSession = useRef(hasSavedAnonToken());
+  const savedName = useRef(getSavedGardenerName());
   // Read before the claim clears it, so the loading screen knows a claim is due.
   const claimDue = useRef(getSavedAnonIdentityHex() !== null);
   const [claimGaveUp, setClaimGaveUp] = useState(false);
@@ -102,6 +114,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const claimPending =
     auth.isAuthenticated && claimDue.current && !myUser && !claimGaveUp;
 
+  // Cache the gardener name once known so future reloads can greet them personally.
+  useEffect(() => {
+    if (myUser?.name) {
+      saveGardenerName(myUser.name);
+      savedName.current = myUser.name;
+    }
+  }, [myUser?.name]);
+
   // A claim that never lands must fall through to the name gate, not hang.
   useEffect(() => {
     if (!claimPending) return;
@@ -117,6 +137,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         identityHex,
         myUser,
         authRestoring: auth.isLoading && hasStoredOidcSession(),
+        returningSession: returningSession.current,
+        savedName: savedName.current,
         claimPending,
       }}
     >

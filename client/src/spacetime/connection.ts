@@ -42,6 +42,34 @@ export function getConnection(): DbConnection | null {
 
 const ANON_TOKEN_KEY = "spacetimedb_token";
 const ANON_IDENTITY_KEY = "spacetimedb_anon_identity";
+const GARDENER_NAME_KEY = "spacetimedb_gardener_name";
+
+/** Whether a previous SpacetimeDB session token is saved in storage. */
+export function hasSavedAnonToken(): boolean {
+  try {
+    return localStorage.getItem(ANON_TOKEN_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Last known gardener name for greeting a returning visitor while reconnecting. */
+export function getSavedGardenerName(): string | null {
+  try {
+    const name = localStorage.getItem(GARDENER_NAME_KEY);
+    return name && name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGardenerName(name: string): void {
+  try {
+    if (name.trim()) localStorage.setItem(GARDENER_NAME_KEY, name.trim());
+  } catch {
+    // Storage unavailable (private mode or quota)
+  }
+}
 
 /** Get the saved anonymous identity hex (for claiming after OIDC sign-in). */
 export function getSavedAnonIdentityHex(): string | null {
