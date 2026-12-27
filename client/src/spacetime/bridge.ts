@@ -1,5 +1,6 @@
 import { BED_TOP, plantRadius, type Bed } from "../canvas/garden.ts";
-import { readStream, parseSpec } from "../lib/utils.ts";
+import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
+import { isRecord, readStream, parseSpec } from "../lib/utils.ts";
 import type { GardenSim } from "../wasm/loader.ts";
 import type {
   DbConnection,
@@ -12,6 +13,7 @@ import {
   arrangementFlowers,
   containerForCount,
   inheritedMeta,
+  levelForCount,
   overridesBySession,
   type ArrangementFlower,
   type ArrangementMeta,
@@ -251,6 +253,8 @@ export async function handleMerge(
     return false;
   }
 
+  const rowsA = overridesFor(conn, sessionA.id);
+  const rowsB = overridesFor(conn, sessionB.id);
   const [x, y] = at ?? [sessionB.canvasX, sessionB.canvasY];
   try {
     await conn.reducers.mergeSessions({
@@ -266,12 +270,12 @@ export async function handleMerge(
 
   try {
     onNamingChange?.(true);
-    const totalCount =
-      Number(sessionA.flowerCount) + Number(sessionB.flowerCount);
-    const parentAdornments = [
-      ...overridesFor(conn, sessionA.id),
-      ...overridesFor(conn, sessionB.id),
-    ]
+    const stems = [
+      ...flowersOf(rowsA, specA.spec),
+      ...flowersOf(rowsB, specB.spec),
+    ];
+    const totalCount = stems.length;
+    const parentAdornments = [...rowsA, ...rowsB]
       .filter(o => o.partPath === "arrangement")
       .flatMap(o => parseSpec(o.overrideJson) ?? []);
 
@@ -282,7 +286,11 @@ export async function handleMerge(
         spec_a: parseSpec(specA.spec),
         spec_b: parseSpec(specB.spec),
         total_count: totalCount,
-        level: levelForCount(totalCount),
+        level: arrangementLevelLabel(levelForCount(totalCount))
+          .toLowerCase()
+          .split(" ")
+          .at(-1),
+        constituents: summarizeConstituents(stems),
         rung: containerForCount(totalCount),
         parent_adornments:
           parentAdornments.length > 0 ? parentAdornments : undefined,
@@ -306,12 +314,46 @@ export async function handleMerge(
 const overridesFor = (conn: DbConnection, sid: bigint) =>
   [...conn.db.partOverride.iter()].filter(o => o.sessionId === sid);
 
-function levelForCount(count: number): string {
-  if (count <= 1) return "stem";
-  if (count <= 3) return "group";
-  if (count <= 6) return "bunch";
-  if (count <= 9) return "arrangement";
-  if (count <= 19) return "bouquet";
-  if (count <= 49) return "centerpiece";
-  return "installation";
+function flowersOf(rows: readonly FlowerPartOverride[], fallback: string) {
+  const flowers = arrangementFlowers(rows);
+  return flowers.length ? flowers.map(flower => flower.spec) : [fallback];
+}
+
+const record = (value: unknown) => (isRecord(value) ? value : {});
+const text = (value: unknown) =>
+  typeof value === "string" ? value.trim() || undefined : undefined;
+const numeric = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+function petalColor(value: unknown) {
+  const pigment = record(value);
+  const stop = Array.isArray(pigment.stops) ? record(pigment.stops.at(-1)) : {};
+  const rgb = record(stop.color ?? pigment);
+  const r = numeric(rgb.r),
+    g = numeric(rgb.g),
+    b = numeric(rgb.b);
+  if (r !== undefined && g !== undefined && b !== undefined) return { r, g, b };
+}
+
+export function summarizeConstituents(specs: readonly string[]) {
+  return specs.slice(0, 40).map((yaml, index) => {
+    const spec = parseSpec(yaml);
+    if (!spec) return { index };
+    const taxonomy = record(spec.taxonomy);
+    const layers = record(spec.petals).layers;
+    const outer = Array.isArray(layers) ? record(layers[0]) : {};
+    const heads = record(spec.inflorescence);
+    return {
+      index,
+      name:
+        text(spec.name) ?? text(spec.common_name) ?? text(taxonomy.common_name),
+      species: text(spec.species) ?? text(taxonomy.species_name),
+      family: text(taxonomy.family),
+      color: petalColor(outer.color),
+      height: numeric(record(record(spec.structure).stem).height),
+      form: text(heads.kind),
+      head_count: numeric(heads.head_count),
+      aura: text(record(spec.aura).kind),
+    };
+  });
 }

@@ -136,7 +136,7 @@ test("a full frame retains the first flower when a later plate reuses its tile",
 });
 
 const flower = instances[0]!;
-const caster = { ...flower, footX: 96, footY: 130, groundY: 130 };
+const caster = { ...flower, footX: 96, groundX: 96, footY: 130, groundY: 130 };
 function cast(
   mode: LightMode,
   pointerX = 0,
@@ -194,7 +194,13 @@ test("archival shadow darkens soil below and right, behind plants and selection 
   expect(ring.length).toBeGreaterThan(0);
   const marked = cast("archival", 0, [caster], marks);
   for (const m of ring) expect(marked.pixels[m.index]).toBe(m.color);
-  const other = { ...caster, footX: 122, footY: 166, groundY: 166 };
+  const other = {
+    ...caster,
+    footX: 122,
+    groundX: 122,
+    footY: 166,
+    groundY: 166,
+  };
   const alone = cast("archival", 0, [other]);
   const together = cast("archival", 0, [other, caster]);
   const overlap = shadows.filter(i => alone.visibility[i] === PLANT_KEY);

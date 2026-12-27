@@ -313,6 +313,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       if (p) {
         p.placement.constituents = group?.constituents;
         p.placement.adornment = group?.adornment;
+        p.placement.composition = group?.composition;
         dirty = true;
       }
     },

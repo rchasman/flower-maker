@@ -1,3 +1,7 @@
+import type {
+  CompositionPlan,
+  StemPlacement,
+} from "../spacetime/arrangements.ts";
 import { PLANT_KEY } from "./emitters.ts";
 import { generateSoilBed } from "./bed.ts";
 import { expect, test } from "bun:test";
@@ -118,7 +122,7 @@ test("real and synthetic plates have a connected stem and clean margins", () => 
   }
 });
 
-test("a five-stem ceramic vase wraps rear and front stems in depth order", () => {
+test("a five-stem wrap encloses rear and front stems in depth order", () => {
   const traits = parsePlantTraits(cases[0], 78),
     cache = new PlateCache();
   const list = expandInstances(
@@ -154,7 +158,7 @@ test("a five-stem ceramic vase wraps rear and front stems in depth order", () =>
   ]);
   expect(list[0]?.bend).toBe(0);
   expect(list[6]?.bend).toBe(0);
-  for (const p of list.slice(1, 6)) expect(p.footY).toBe(145);
+  expect(list.slice(1, 6).map(p => p.footY)).toEqual([156, 157, 156, 156, 156]);
   const solo = expandInstances(
     [{ id: "solo", x: 92, y: 182, traits: parsePlantTraits(cases[1], 1) }],
     cache,
@@ -286,4 +290,136 @@ test("soft green blades and soil fade out above the planting horizon", () => {
   expect(bed.includes(PALETTE[11]!)).toBeTrue();
   expect(bed.includes(SOIL_INKS[3]!)).toBeTrue();
   expect(bed).toEqual(generateSoilBed(320, 160, 0.4));
+});
+
+function arrangement(count: number) {
+  const traits = parsePlantTraits(cases[0], 77);
+  return {
+    id: "grand",
+    x: 120,
+    y: 200,
+    traits,
+    constituents: Array.from({ length: count }, (_, seed) => ({
+      ...traits,
+      seed,
+    })),
+  };
+}
+
+test("spread feet settle under the curved lip and share a single ground contact", () => {
+  const cache = new PlateCache();
+  for (const count of [4, 7, 10, 12, 15, 23, 24, 40, 60])
+    for (const scale of [0.8, 1.06]) {
+      const item = arrangement(count),
+        parts = expandInstances([{ ...item, scale }], cache);
+      const vessel = parts.at(-1)!;
+      expect(new Set(parts.map(p => p.footX)).size).toBeGreaterThan(2);
+      for (const p of parts.slice(1, -1)) {
+        expect([p.groundX, p.groundY]).toEqual([120, 200]);
+        expect(pickInstance(parts, p.footX, p.footY)).toBe(vessel);
+      }
+    }
+});
+
+test("three rows retain each seed once and center the lead in the middle row", () => {
+  const item = arrangement(40);
+  const stems = expandInstances([item], new PlateCache()).slice(1, -1);
+  expect(stems.map(p => p.seed).sort((a, b) => a - b)).toEqual(
+    item.constituents.map(t => t.seed),
+  );
+  expect(stems.filter(p => p.part === "front")).toHaveLength(12);
+  const lead = stems.findIndex(p => p.seed === 0);
+  expect(lead).toBeGreaterThanOrEqual(12);
+  expect(lead).toBeLessThan(28);
+  expect(stems[lead]?.footX).toBe(120);
+  expect(Math.max(...stems.slice(0, 12).map(p => p.footX))).toBe(148);
+  expect(Math.max(...stems.slice(12, 28).map(p => p.footX))).toBe(156);
+});
+
+test("AI placements are clamped, ordered, and completed without duplicating flowers", () => {
+  const item = arrangement(5),
+    cache = new PlateCache();
+  const first = {
+    index: 1,
+    tier: "back",
+    x: -3,
+    height: 1.4,
+    lean: -70,
+  } satisfies StemPlacement;
+  const composition: CompositionPlan = {
+    style: "fan",
+    height_arc: "even",
+    asymmetry: 0,
+    placements: [
+      first,
+      { ...first, x: 1 },
+      { ...first, index: 99 },
+      { ...first, index: 4, tier: "front", height: 0.2, lean: 80, x: 0 },
+    ],
+  };
+  const stems = expandInstances([{ ...item, composition }], cache).slice(1, -1);
+  expect(stems.map(p => p.seed).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+  expect(stems[0]).toMatchObject({ seed: 1, part: "rear", footX: 111 });
+  expect(stems[0]?.plate).toBe(
+    cache.plant(item.constituents[1]!, 1.05, -40, true).plate,
+  );
+  expect(stems.at(-1)?.plate).toBe(
+    cache.plant(item.constituents[4]!, 0.65, 40, true).plate,
+  );
+});
+
+test("style-only plans shape distinct arrangements without losing stems", () => {
+  const item = arrangement(12),
+    cache = new PlateCache();
+  const styles: CompositionPlan["style"][] = [
+    "dome",
+    "fan",
+    "cascade",
+    "asymmetric",
+    "pyramid",
+    "meadow",
+    "ikebana",
+    "crescent",
+  ];
+  const shapes = styles.map(style => {
+    const parts = expandInstances(
+      [
+        {
+          ...item,
+          composition: {
+            style,
+            asymmetry: 0.5,
+            height_arc: "crowned",
+            placements: [],
+          },
+        },
+      ],
+      cache,
+    );
+    expect(parts).toHaveLength(14);
+    return parts.map(p => `${p.footX}:${p.plate.reach}`).join(",");
+  });
+  expect(new Set(shapes).size).toBe(8);
+});
+
+test("installation scrolls and plinth corners pick, and the selection clears the base", () => {
+  const parts = expandInstances([arrangement(40)], new PlateCache()),
+    vessel = parts.at(-1)!;
+  for (const side of [-1, 1]) {
+    expect(pickInstance(parts, 120 + side * 58, 123)).toBe(vessel);
+    expect(pickInstance(parts, 120 + side * 44, 199)).toBe(vessel);
+  }
+  const view = { width: 240, height: 230 };
+  const marks = (list: typeof parts) =>
+    unpackMarks(buildMarks(view, list, { selectedId: "grand" })).filter(
+      m => m.groundOnly,
+    );
+  const contact = marks([vessel]);
+  expect(marks(parts)).toEqual(contact);
+  expect(vessel.baseR).toBeCloseTo(44.72);
+  const xs = contact
+    .filter(m => m.color === PALETTE[8])
+    .map(m => m.index % view.width);
+  expect(Math.max(...xs) - 120).toBeGreaterThan(vessel.baseR!);
+  expect(120 - Math.min(...xs)).toBeGreaterThan(vessel.baseR!);
 });

@@ -34,6 +34,36 @@ export type AdornmentSpec = {
   evolved_from?: string;
 };
 
+export type CompositionStyle =
+  | "dome"
+  | "fan"
+  | "cascade"
+  | "asymmetric"
+  | "pyramid"
+  | "meadow"
+  | "ikebana"
+  | "crescent";
+export type HeightArc = "crowned" | "even" | "tiered" | "wild";
+export type StemTier = "back" | "middle" | "front";
+
+export type StemPlacement = {
+  index: number;
+  tier: StemTier;
+  /** Normalized horizontal slot across the vessel mouth, -1 (left) to +1 (right). */
+  x: number;
+  /** Relative stem scale multiplier, 0.65 to 1.05. */
+  height: number;
+  /** Outward fan/lean angle in degrees, -40 to +40. */
+  lean: number;
+};
+
+export type CompositionPlan = {
+  style: CompositionStyle;
+  asymmetry: number;
+  height_arc: HeightArc;
+  placements?: StemPlacement[];
+};
+
 /** Metadata returned by the AI combine endpoint, stored as arrangement override. */
 export type ArrangementMeta = {
   name?: string;
@@ -45,6 +75,7 @@ export type ArrangementMeta = {
   };
   harmony_note?: string;
   adornment_spec?: AdornmentSpec;
+  composition?: CompositionPlan;
 };
 
 const CONTAINER_TYPES = new Set<string>([
@@ -169,6 +200,64 @@ function parseAdornmentSpec(v: unknown): AdornmentSpec | undefined {
   };
 }
 
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function parseComposition(v: unknown): CompositionPlan | undefined {
+  if (!isRecord(v)) return undefined;
+  const { style, height_arc, asymmetry, placements } = v;
+  if (
+    style !== "dome" &&
+    style !== "fan" &&
+    style !== "cascade" &&
+    style !== "asymmetric" &&
+    style !== "pyramid" &&
+    style !== "meadow" &&
+    style !== "ikebana" &&
+    style !== "crescent"
+  )
+    return undefined;
+  if (
+    height_arc !== "crowned" &&
+    height_arc !== "even" &&
+    height_arc !== "tiered" &&
+    height_arc !== "wild"
+  )
+    return undefined;
+  if (!finite(asymmetry)) return undefined;
+  const plan: CompositionPlan = {
+    style,
+    height_arc,
+    asymmetry: Math.max(-1, Math.min(1, asymmetry)),
+  };
+  if (placements === undefined) return plan;
+  if (!Array.isArray(placements)) return undefined;
+  plan.placements = [];
+  for (const slot of placements) {
+    if (!isRecord(slot)) continue;
+    const { index, tier, x, height, lean } = slot;
+    if (
+      !finite(index) ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      !finite(x) ||
+      !finite(height) ||
+      !finite(lean)
+    )
+      continue;
+    if (tier !== "back" && tier !== "middle" && tier !== "front") continue;
+    plan.placements.push({
+      index,
+      tier,
+      x: Math.max(-1, Math.min(1, x)),
+      height: Math.max(0.65, Math.min(1.05, height)),
+      lean: Math.max(-40, Math.min(40, lean)),
+    });
+  }
+  return plan;
+}
+
 /**
  * Parse raw JSON/YAML into ArrangementMeta, stripping adornment_spec if it
  * fails structural validation (legacy records from before Output.object).
@@ -182,22 +271,19 @@ export function parseArrangementMeta(
     const adornments = Array.isArray(raw.adornments)
       ? raw.adornments.filter((x): x is string => typeof x === "string")
       : undefined;
-    const hints = isRecord(raw.sprite_hints)
-      ? {
-          dominant_color:
-            typeof raw.sprite_hints.dominant_color === "string"
-              ? raw.sprite_hints.dominant_color
-              : undefined,
-          secondary_color:
-            typeof raw.sprite_hints.secondary_color === "string"
-              ? raw.sprite_hints.secondary_color
-              : undefined,
-          accent_style:
-            typeof raw.sprite_hints.accent_style === "string"
-              ? raw.sprite_hints.accent_style
-              : undefined,
-        }
-      : undefined;
+    let hints: ArrangementMeta["sprite_hints"];
+    if (isRecord(raw.sprite_hints)) {
+      const { dominant_color, secondary_color, accent_style } =
+        raw.sprite_hints;
+      hints = {
+        dominant_color:
+          typeof dominant_color === "string" ? dominant_color : undefined,
+        secondary_color:
+          typeof secondary_color === "string" ? secondary_color : undefined,
+        accent_style:
+          typeof accent_style === "string" ? accent_style : undefined,
+      };
+    }
 
     return {
       name: typeof raw.name === "string" ? raw.name : undefined,
@@ -206,6 +292,7 @@ export function parseArrangementMeta(
       harmony_note:
         typeof raw.harmony_note === "string" ? raw.harmony_note : undefined,
       adornment_spec: parseAdornmentSpec(raw.adornment_spec),
+      composition: parseComposition(raw.composition),
     };
   } catch {
     return undefined;
@@ -222,9 +309,14 @@ const CONTAINER_LADDER: ReadonlyArray<{
   { from: 4, container: "wrap", base: "none" },
   { from: 7, container: "basket", base: "none" },
   { from: 10, container: "vase", base: "none" },
-  { from: 20, container: "urn", base: "pedestal" },
-  { from: 50, container: "urn", base: "plinth" },
+  { from: 15, container: "urn", base: "pedestal" },
+  { from: 24, container: "urn", base: "plinth" },
 ];
+
+/** Arrangement level 1..7 derived from stem count (1=stem, 6=centerpiece, 7=installation). */
+export function levelForCount(count: number): number {
+  return 1 + CONTAINER_LADDER.filter(r => count >= r.from).length;
+}
 
 /**
  * The container and base an arrangement of `count` flowers stands in. It

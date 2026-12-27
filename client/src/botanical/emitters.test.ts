@@ -482,14 +482,19 @@ function bouquet(growth = 1, glowing = false) {
 }
 
 test("all 15 bouquet parts share ground while the stem roots follow the growing mouth", () => {
-  const { mouthY } = vesselLayout(undefined, 13, 1);
+  const { top, lipDrop } = vesselLayout(undefined, 13, 1);
   for (const growth of [1, 0.63]) {
     const parts = bouquet(growth);
     expect(parts).toHaveLength(15);
     for (const p of parts) {
       expect(p.groundY).toBe(225);
       const stem = p.part === "front" || p.part === "rear";
-      expect(p.footY).toBe(225 + (stem ? roundFoot(mouthY * growth) : 0));
+      expect(p.groundX).toBe(192);
+      const offset = (p.footX - 192) / growth;
+      const root = roundFoot((top + lipDrop(offset) + 2) * growth);
+      expect(Math.abs(p.footY - 225 - (stem ? root : 0))).toBeLessThanOrEqual(
+        1,
+      );
     }
   }
 });
@@ -505,16 +510,22 @@ function headers(instances: Instance[]) {
   );
 }
 
-test("an external Solar between mouth and base gives every bouquet part identical casts", () => {
+test("an external Solar casts from the common ground plane at each spread stem", () => {
   const parts = bouquet();
   const y = Math.floor((parts[1]!.footY + 225) / 2);
-  const [first, ...others] = headers([
-    ...parts,
-    { ...flower("Solar", 70), footY: y, groundY: y },
-  ]).slice(0, 15);
-  expect(first![1]).not.toBe(0);
-  expect(first![4]).toBe(223);
-  for (const header of others) expect(header).toEqual(first!);
+  const scene = [...parts, { ...flower("Solar", 70), footY: y, groundY: y }];
+  const casts = headers(scene);
+  const emitters = packEmitters(scene, 0, 2.7, -1.8);
+  for (const [i, part] of parts.entries()) {
+    const header = casts[i]!;
+    expect(header[1]).not.toBe(0);
+    expect([...header]).toEqual([
+      ...plantCasts(i, part.id, part.footX + 3, 223, undefined, emitters),
+      223,
+    ]);
+  }
+  expect(casts[0]).toEqual(casts[14]!);
+  expect(casts[0]).not.toEqual(casts[1]!);
 });
 
 test("a bouquet light fills every part without self-casts and only masks its own stem", () => {

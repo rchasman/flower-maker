@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { arrangementFlowers, inheritedMeta } from "./arrangements.ts";
+import {
+  type ContainerType,
+  type BaseType,
+  type CompositionPlan,
+  type StemPlacement,
+  arrangementFlowers,
+  inheritedMeta,
+  containerForCount,
+  levelForCount,
+  parseArrangementMeta,
+} from "./arrangements.ts";
 
 const row = (partPath: string, overrideJson: string, forkedFrom = "") => ({
   partPath,
@@ -91,4 +101,69 @@ describe("inheritedMeta", () => {
   test("an arrangement with no dressed ancestor has no look", () => {
     expect(inheritedMeta("2", bySession)).toBeNull();
   });
+});
+
+test("container and level advance at every merge threshold through sixty stems", () => {
+  let count = 1;
+  for (const [level, last, container, base] of [
+    [1, 1, null, null],
+    [2, 3, "tie", "none"],
+    [3, 6, "wrap", "none"],
+    [4, 9, "basket", "none"],
+    [5, 14, "vase", "none"],
+    [6, 23, "urn", "pedestal"],
+    [7, 60, "urn", "plinth"],
+  ] satisfies [number, number, ContainerType | null, BaseType | null][]) {
+    for (; count <= last; count++) {
+      expect(levelForCount(count)).toBe(level);
+      const rung = containerForCount(count);
+      expect(rung?.container ?? null).toBe(container);
+      expect(rung?.base ?? null).toBe(base);
+    }
+  }
+});
+
+test("composition parsing rejects invalid plans, filters broken slots and bounds choreography", () => {
+  const plan: CompositionPlan = {
+    style: "crescent",
+    height_arc: "wild",
+    asymmetry: -3,
+  };
+  const slot: StemPlacement = {
+    index: 0,
+    tier: "middle",
+    x: 2,
+    height: 0,
+    lean: -60,
+  };
+  const parse = (composition: unknown) =>
+    parseArrangementMeta(JSON.stringify({ composition }))?.composition;
+  expect(
+    parse({
+      ...plan,
+      placements: [
+        slot,
+        { ...slot, index: -1 },
+        { ...slot, index: 1.5 },
+        { ...slot, tier: "side" },
+        { ...slot, x: null },
+        { ...slot, index: 2, x: -3, height: 5, lean: 90 },
+      ],
+    }),
+  ).toEqual({
+    ...plan,
+    asymmetry: -1,
+    placements: [
+      { ...slot, x: 1, height: 0.65, lean: -40 },
+      { ...slot, index: 2, x: -1, height: 1.05, lean: 40 },
+    ],
+  });
+  expect(parse({ ...plan, asymmetry: 3 })?.asymmetry).toBe(1);
+  for (const invalid of [
+    { style: "invalid" },
+    { height_arc: "high" },
+    { asymmetry: "0" },
+    { placements: 3 },
+  ])
+    expect(parse({ ...plan, ...invalid })).toBeUndefined();
 });

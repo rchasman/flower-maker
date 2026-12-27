@@ -99,6 +99,7 @@ const garden = Array.from({ length: 12 }, (_, i) => ({
   ...rose,
   id: `rose${i}`,
   footX: 40 + i * 20,
+  groundX: 40 + i * 20,
 }));
 test("bees enter from outside after stable demand and leave only beyond the edge", () => {
   const ecology = new GardenEcology();
@@ -310,8 +311,8 @@ test("buildMarks benchmark: full pool and mixed wildlife fit a 60 Hz frame", () 
 
 test("a visitor follows the swaying crown by id and seed, then flies to a replacement", () => {
   const ecology = new GardenEcology();
-  const sibling = { ...rose, footX: 40, seed: rose.seed + 1 };
-  const sameSeed = { ...rose, id: "different", footX: 280 };
+  const sibling = { ...rose, footX: 40, groundX: 40, seed: rose.seed + 1 };
+  const sameSeed = { ...rose, id: "different", footX: 280, groundX: 280 };
   const swaying = { ...rose, bend: 3 };
   const anchor = crownOf(rose);
   let tick = 0;

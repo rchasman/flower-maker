@@ -15,7 +15,7 @@ Available container types for adornment_spec:
 - wrap: paper cone wrapping (for bunches)
 - basket: woven container, wider than wrap (for arrangements)
 - vase: ceramic/glass with neck (for bouquets)
-- urn: wide mouth, heavy body (for grand arrangements)
+- urn: fluted pedestal urn (for centerpieces) or monumental ornate basin on a stepped architectural plinth (for installations)
 
 Materials affect the visual feel:
 - kraft: warm paper, opaque, slightly desaturated
@@ -26,7 +26,17 @@ Materials affect the visual feel:
 - wicker: warm, textured, earthy
 - metal: dark, sleek, desaturated
 
-Pick colors that harmonize with the flowers — complement, analogous, or accent. The container should feel like it belongs with these specific flowers. Colors are RGB 0-1.
+Pick colors that harmonize with the flowers: complement, analogous, or accent. The container should feel like it belongs with these specific flowers. Colors are RGB 0-1.
+
+For a vase or urn, prefer ceramic, metal or glass. Respect the given vessel and base.
+
+Florist Arrangement Composition:
+Choose a cohesive composition.style for the vessel: tight dome or fan for a tie or wrap, airy meadow or cascade for a basket, balanced dome, asymmetric or ikebana for a vase, grand pyramid, crescent or cascade for a pedestal urn or installation plinth. Set asymmetry from -1 (left) to 1 (right) and height_arc to crowned, even, tiered or wild.
+When constituents are provided, give composition.placements exactly one entry for every supplied index 0..N-1 (up to 40 stems). Preserve each stem's index. Otherwise use an empty array.
+- tier: back for tall spikes, architectural stems and broad backdrops; middle for hero focal blooms, alternating contrasting colors; front for smaller accents and delicate or trailing blooms spilling gently outward.
+- x: spread across the vessel mouth from -1 to 1, balanced or intentionally asymmetric for ikebana or crescent.
+- height: relative scale 0.65..1.05, taller in back, focal in middle and lower in front.
+- lean: outward angle in degrees from -40 to 40, negative left and positive right. Fan outer stems wider than central stems.
 
 Respond with structured JSON matching the schema provided.`;
 
@@ -67,7 +77,40 @@ const AdornmentSpecSchema = z.object({
     ),
 });
 
-const ArrangementSchema = z.object({
+const stemIndex = z.number().int().min(0).max(39);
+const spread = z.number().min(-1).max(1);
+const CompositionSchema = z.object({
+  style: z.enum([
+    "dome",
+    "fan",
+    "cascade",
+    "asymmetric",
+    "pyramid",
+    "meadow",
+    "ikebana",
+    "crescent",
+  ]),
+  asymmetry: spread,
+  height_arc: z.enum(["crowned", "even", "tiered", "wild"]),
+  placements: z
+    .array(
+      z.object({
+        index: stemIndex,
+        tier: z.enum(["back", "middle", "front"]),
+        x: spread,
+        height: z.number().min(0.65).max(1.05),
+        lean: z.number().min(-40).max(40),
+      }),
+    )
+    .max(40)
+    .refine(placements => {
+      const indices = new Set(placements.map(stem => stem.index));
+      return placements.every((_, index) => indices.has(index));
+    }, "Place every stem index exactly once"),
+});
+
+export const ArrangementSchema = z.object({
+  composition: CompositionSchema,
   name: z.string().describe("A poetic name for the combined arrangement"),
   arrangement_level: z
     .string()
@@ -77,7 +120,7 @@ const ArrangementSchema = z.object({
   description: z
     .string()
     .describe(
-      "What this combination has become — the visual story, color relationships, how the flowers interact",
+      "What this combination has become: the visual story, color relationships, how the flowers interact",
     ),
   adornments: z
     .array(z.string())
@@ -95,35 +138,89 @@ const ArrangementSchema = z.object({
     .describe("One sentence on why these flowers work together"),
 });
 
+const ConstituentSummarySchema = z.object({
+  index: stemIndex,
+  name: z.string().optional(),
+  species: z.string().optional(),
+  family: z.string().optional(),
+  color: z.object({ r: z.number(), g: z.number(), b: z.number() }).optional(),
+  height: z.number().optional(),
+  form: z.string().optional(),
+  head_count: z.number().optional(),
+  aura: z.string().optional(),
+});
+export type ConstituentSummary = z.infer<typeof ConstituentSummarySchema>;
+
+const specSchema = z.record(z.string(), z.unknown()).nullable();
+const CombineRequest = z.object({
+  spec_a: specSchema,
+  spec_b: specSchema,
+  total_count: z.number().int().positive(),
+  level: z.enum([
+    "stem",
+    "group",
+    "bunch",
+    "arrangement",
+    "bouquet",
+    "centerpiece",
+    "installation",
+  ]),
+  rung: z
+    .object({
+      container: AdornmentSpecSchema.shape.container.shape.type,
+      base: AdornmentSpecSchema.shape.base.unwrap().shape.type,
+    })
+    .nullish(),
+  parent_adornments: z.array(z.record(z.string(), z.unknown())).optional(),
+  constituents: z
+    .array(ConstituentSummarySchema)
+    .max(40)
+    .refine(stems => stems.every((stem, index) => stem.index === index))
+    .optional(),
+});
+
+export function buildCombinePrompt(body: z.infer<typeof CombineRequest>) {
+  const parts = [
+    `Combine these flowers into a ${body.level} arrangement (${body.total_count} total flowers):`,
+    `Flower A: ${JSON.stringify(body.spec_a)}`,
+    `Flower B: ${JSON.stringify(body.spec_b)}`,
+  ];
+  if (body.rung) {
+    const { container, base } = body.rung;
+    parts.push(
+      `Set container.type to "${container}" and base.type to "${base}". Choose material, colors and accent for this vessel.`,
+    );
+  }
+  if (body.constituents?.length) {
+    parts.push(
+      `Return one composition.placements entry for each index 0..${body.constituents.length - 1}. Constituent summaries: ${JSON.stringify(body.constituents)}`,
+    );
+  }
+  if (body.parent_adornments?.length) {
+    parts.push(`Previous arrangement adornments (evolve, don't reset): ${JSON.stringify(body.parent_adornments)}
+Reinforce similar materials and blend contrasts (kraft + silk can become wicker). Carry the lineage into ceramic, metal or glass for a vase or urn. Evolve accents from twine to ribbon to bow. Describe the transition in evolved_from.`);
+  }
+  return parts.join("\n\n");
+}
+
 export async function handleCombine(request: Request) {
-  const body = (await request.json()) as {
-    spec_a: unknown;
-    spec_b: unknown;
-    total_count: number;
-    level: string;
-    /** the container and base this many flowers stand in; the renderer keeps them */
-    rung?: { container: string; base: string } | null;
-    parent_adornments?: unknown[];
-  };
-
-  const inheritanceContext =
-    body.parent_adornments && body.parent_adornments.length > 0
-      ? `\n\nPrevious arrangement adornments (evolve, don't reset):\n${JSON.stringify(body.parent_adornments, null, 2)}\n\nRules for evolution:\n- Similar materials reinforce (two kraft parents → stay kraft but more elaborate)\n- Contrasting materials blend (kraft + silk → wicker or linen)\n- The material lineage should persist as the container steps up\n- Accents can carry forward or evolve (twine → ribbon → bow)\n- Set evolved_from to describe what you evolved from`
-      : "";
-
-  const rungContext = body.rung
-    ? `\n\nThe container is a ${body.rung.container}${body.rung.base === "none" ? "" : ` on a ${body.rung.base}`}: set container.type to "${body.rung.container}"${body.rung.base === "none" ? "" : ` and base.type to "${body.rung.base}"`}. Choose its material, colors and accent.`
-    : "";
-
+  const parsed = CombineRequest.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!parsed.success)
+    return Response.json({ error: "Invalid combine request" }, { status: 400 });
+  const schema = ArrangementSchema.extend({
+    composition: CompositionSchema.extend({
+      placements: CompositionSchema.shape.placements.length(
+        parsed.data.constituents?.length ?? 0,
+      ),
+    }),
+  });
   const result = streamText({
     model: gateway(ARRANGEMENT_MODEL),
     system: COMBINE_SYSTEM_PROMPT,
-    output: Output.object({ schema: ArrangementSchema }),
-    prompt: `Combine these flowers into a ${body.level} arrangement (${body.total_count} total flowers):
-
-Flower A: ${JSON.stringify(body.spec_a)}
-Flower B: ${JSON.stringify(body.spec_b)}${rungContext}${inheritanceContext}`,
+    output: Output.object({ schema }),
+    prompt: buildCombinePrompt(parsed.data),
   });
-
   return result.toTextStreamResponse();
 }
