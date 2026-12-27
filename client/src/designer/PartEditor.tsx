@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { DbConnection, FlowerPartOverride } from "../spacetime/types.ts";
 import { getNestedValue, isRecord, parseSpec } from "../lib/utils.ts";
 import {
@@ -30,6 +30,7 @@ interface PartEditorProps {
   sessionId: number;
   spec: string;
   activeOverrides?: readonly FlowerPartOverride[];
+  onDirtyChange?: (dirty: boolean) => void;
   children?: ReactNode;
 }
 
@@ -325,6 +326,7 @@ export function PartEditor({
   spec,
   conn,
   activeOverrides = [],
+  onDirtyChange,
   children,
 }: PartEditorProps) {
   const savedPaths = new Set(activeOverrides.map(row => row.partPath));
@@ -335,6 +337,11 @@ export function PartEditor({
   const count = Object.keys(changes).length;
   const rawLayers = getNestedValue(parsed, "petals.layers");
   const layers: unknown[] = Array.isArray(rawLayers) ? rawLayers : [];
+
+  useEffect(() => {
+    onDirtyChange?.(count > 0);
+    return () => onDirtyChange?.(false);
+  }, [count, onDirtyChange]);
 
   async function apply() {
     if (!conn || saving) return;

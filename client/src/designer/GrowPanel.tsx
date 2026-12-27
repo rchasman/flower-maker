@@ -1,4 +1,4 @@
-import { useState, type Ref } from "react";
+import { useState, type RefObject } from "react";
 import { GrowthStatus } from "../ai/GrowthStatus.tsx";
 import type { Growth, GrowInput } from "../ai/growthTypes.ts";
 import { ModelPicker } from "../settings/ModelPicker.tsx";
@@ -11,7 +11,7 @@ interface GrowPanelProps {
   growths: readonly Growth[];
   onGrow: (input: GrowInput) => void;
   onDismissGrowth: (id: string) => void;
-  promptRef: Ref<HTMLTextAreaElement>;
+  promptRef: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function GrowPanel({
@@ -38,6 +38,12 @@ export function GrowPanel({
     if (disabled || !prompt) return;
     onGrow({ prompt });
     setText("");
+    if (
+      window.matchMedia("(pointer: coarse)").matches ||
+      window.innerWidth <= 720
+    ) {
+      promptRef.current?.blur();
+    }
   }
   return (
     <div className="grow-view">

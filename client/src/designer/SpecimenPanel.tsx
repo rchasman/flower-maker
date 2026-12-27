@@ -17,6 +17,7 @@ interface SpecimenPanelProps extends ConstituentActions {
   constituents: readonly Constituent[];
   arrangementMeta?: ArrangementMeta | null;
   onBackToAll: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   activeOverrides: readonly FlowerPartOverride[];
   isNaming: boolean;
   onDelete: (sid: number) => void;
@@ -28,6 +29,7 @@ export function SpecimenPanel({
   constituents,
   arrangementMeta,
   onBackToAll,
+  onDirtyChange,
   activeOverrides,
   isNaming,
   onDelete,
@@ -131,6 +133,7 @@ export function SpecimenPanel({
         sessionId={sid}
         spec={specYaml ?? ""}
         activeOverrides={activeOverrides}
+        onDirtyChange={onDirtyChange}
       >
         <button
           type="button"

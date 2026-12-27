@@ -90,6 +90,10 @@ export function DesignerView({
   const canvasRef = useRef<FlowerCanvasHandle>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const hasUnsavedEditsRef = useRef(false);
+  const handleDirtyChange = useCallback((dirty: boolean) => {
+    hasUnsavedEditsRef.current = dirty;
+  }, []);
   const [namingTargets, setNamingTargets] = useState(() => new Set<number>());
   const namingSids = useMemo(() => {
     if (!namingTargets.size) return namingTargets;
@@ -266,6 +270,19 @@ export function DesignerView({
     dispatchDrawer({ type: "selectFlower", sid });
   }, []);
 
+  const handleBackgroundClick = useCallback(() => {
+    if (window.innerWidth < 1024) {
+      if (document.documentElement.hasAttribute("data-keyboard")) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement) active.blur();
+        return;
+      }
+      if (hasUnsavedEditsRef.current) return;
+      if (drawer.panel !== null) dispatchDrawer({ type: "close" });
+    }
+    dispatchDrawer({ type: "clearSelection" });
+  }, [drawer.panel]);
+
   const handleDelete = useCallback(
     (sid: number) => {
       if (!conn) return;
@@ -301,7 +318,9 @@ export function DesignerView({
 
   const openGrowAndFocus = useCallback(() => {
     dispatchDrawer({ type: "openPanel", panel: "grow" });
-    requestAnimationFrame(() => promptRef.current?.focus());
+    if (window.matchMedia("(pointer: fine)").matches) {
+      requestAnimationFrame(() => promptRef.current?.focus());
+    }
   }, []);
 
   // Keyboard shortcuts: Escape cascades; G opens Grow; Delete/Backspace works only on stage or body
@@ -384,6 +403,7 @@ export function DesignerView({
               isNaming={namingSids.has(sid)}
               arrangementMeta={arrangementMetaMap.get(sid)}
               onBackToAll={() => dispatchDrawer({ type: "clearSelection" })}
+              onDirtyChange={handleDirtyChange}
               onDelete={handleDelete}
               onSplitConstituent={handleSplitConstituent}
               onRemoveConstituent={handleRemoveConstituent}
@@ -426,10 +446,11 @@ export function DesignerView({
           <span className="wordmark">flower-maker</span>
           <button
             type="button"
-            className="btn btn--quiet"
+            className="btn btn--quiet shell__back"
+            aria-label="Gardens"
             onClick={onBackToGrid}
           >
-            ← Gardens
+            ← <span className="shell__back-text">Gardens</span>
           </button>
         </>
       }
@@ -461,6 +482,7 @@ export function DesignerView({
             selectedId={drawer.selectedId}
             windSpeed={WIND_SPEEDS[windPreset]}
             onFlowerClick={handleFlowerClick}
+            onBackgroundClick={handleBackgroundClick}
             onFlowerDrag={handleFlowerDrag}
             onFlowerHold={handleFlowerHold}
             onFlowerDragEnd={handleFlowerDragEnd}
