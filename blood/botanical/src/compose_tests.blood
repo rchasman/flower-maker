@@ -2,40 +2,39 @@ namespace botanical
 
 test "cast shadows follow archival, lantern on either side, and eclipse shear" {
     // One sample 13 pixels up, at x = foot - 2 + 3 after row sway.
-    let draw = [15i32, 8, 7, -1, -2, -13, 1, 1, 15, 256, 0, 0, 0, 0, 0, 0, 0, 3]
+    let draw = [15i32, 8, 7, -1, -2, -13, 1, 1, 19, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]
     let words = [8u32]
     let noise = [0u8; 4096]
     noise[4095] = 255
-    let modes = [0i32, 3, 3, 5]
-    let pointers = [0i32, -25, 55, 0]
+    let shears = [56i32, 85, -85, -72]
+    let depths = [22i32, 14, 14, 26]
     let targets = [343u64, 315, 293, 359]
     for i in 0..4 {
-        let light = [modes[i], 0, pointers[i], 8, 576, 0, 32, 20]
+        draw[15] = (shears[i] + 128) | (depths[i] << 8) | (142 << 16)
         let vis = [0u32; 640]
-        assert compose_shadow(draw, 0, words, noise, light, 32, 20, mut vis) == 1
+        assert compose_shadow(draw, 0, words, words, noise, 32, 20, mut vis) == 1
         assert vis[targets[i]] == 1
     }
 }
 
-test "shadow clips at soil horizon and rejects occluded, noisy and dissolved samples" {
-    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 15, 128, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
-    let light = [0i32, 0, 0, 0, 576, 0, 5, 20]
+test "shadow clips at soil horizon and unions overlapping casts and rejects noisy and dissolved samples" {
+    let draw = [0i32, 5, 0, 0, 0, 0, 5, 1, 19, 128, 0, 0, 0, 0, 0, 0x8e16b8, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
     let vis = [0u32; 100]
     let words = [8u32, 8, 8, 8, 0]
     let noise = [0u8; 4096]
-    assert compose_shadow(draw, 0, words, noise, light, 5, 20, mut vis) == 0
+    assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 0
     draw[1] = 6
     vis[31] = 2
     noise[1711] = 142 // screen (2,6), seed 0x54ad
     noise[3] = 128
-    assert compose_shadow(draw, 0, words, noise, light, 5, 20, mut vis) == 1
-    assert vis[30] == 1 && vis[31] == 2 && vis[32] == 0 && vis[33] == 0 && vis[34] == 0
+    assert compose_shadow(draw, 0, words, words, noise, 5, 20, mut vis) == 2
+    assert vis[30] == 1 && vis[31] == 3 && vis[32] == 0 && vis[33] == 0 && vis[34] == 0
 }
 
 test "plant at instance one replaces shadow and ties but not later plants" {
-    // The empty first header leaves the lookup table at word 30.
-    let draw = [0i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 1, 5, 0, -2, -1, 5, 1, 30, 128, 0, 0, 0, 0, 0,
+    // The empty first header leaves the lookup table at word 38.
+    let draw = [0i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 5, 0, -2, -1, 5, 1, 38, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 -1, 0, 1, 2, 3, 0, 1]
     let words = [8u32, 9, 10, 11]
     let fields = [0u32; 4]
@@ -44,14 +43,14 @@ test "plant at instance one replaces shadow and ties but not later plants" {
     let light = [0i32; 8]
     let palette = [0u32; 7]
     let pixels = [99u32; 4]
-    let vis = [1u32, 3, 4, 0]
-    assert compose_splat(draw, 1, words, fields, ramps, noise, light, palette, 4, 1, mut pixels, mut vis) == 2
-    assert vis[0] == 3 && vis[1] == 3 && vis[2] == 4 && vis[3] == 0
+    let vis = [1u32, 131073, 131074, 0]
+    assert compose_splat(draw, 1, words, fields, ramps, noise, light, palette, [0i32; 72], 4, 1, mut pixels, mut vis) == 2
+    assert vis[0] == 131073 && vis[1] == 131073 && vis[2] == 131074 && vis[3] == 0
     assert pixels[0] == 10 && pixels[1] == 11 && pixels[2] == 99 && pixels[3] == 99
 }
 
 test "two plate rows use distinct sway and clip their left edge in both passes" {
-    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 15, 256, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, -1]
+    let draw = [1i32, 3, 0, 0, -1, -2, 2, 2, 19, 256, 0, 0, 0, 0, 0, 0x8e16b8, 0, 0, 0, 0, 1, 1, 1, 2, -1]
     let words = [0u32; 322]
     words[160] = 9
     words[161] = 10
@@ -63,17 +62,17 @@ test "two plate rows use distinct sway and clip their left edge in both passes" 
     let palette = [0u32; 7]
     let pixels = [0u32; 16]
     let vis = [0u32; 16]
-    assert compose_shadow(draw, 0, words, noise, light, 4, 4, mut vis) == 3
+    assert compose_shadow(draw, 0, words, words, noise, 4, 4, mut vis) == 3
     assert vis[12] == 1 && vis[14] == 1 && vis[15] == 1
-    assert compose_splat(draw, 0, words, fields, ramps, noise, light, palette, 4, 4, mut pixels, mut vis) == 3
+    assert compose_splat(draw, 0, words, fields, ramps, noise, light, palette, [0i32; 72], 4, 4, mut pixels, mut vis) == 3
     assert pixels[5] == 11 && pixels[6] == 12 && pixels[8] == 13
 }
 
 // canvasPress.ts fixture: three petals and an outlined leaf at (0..3, 0),
 // engraved with seed 0 and Pulse. Colors below are composeFrame outputs.
 priv fn check_plant_inks(effects: u32, aura: u32, mode: i32, expected: [u32]) {
-    let draw = [80i32, 188, 7, 0, -80, -188, 4, 1, 15, 256, effects.to_i32(),
-                0xff295713u32.to_i32(), 0xff43633bu32.to_i32(), 0xffd8cfd0u32.to_i32(), aura.to_i32(),
+    let draw = [80i32, 188, 7, 0, -80, -188, 4, 1, 19, 256, effects.to_i32(),
+                0xff295713u32.to_i32(), 0xff43633bu32.to_i32(), 0xffd8cfd0u32.to_i32(), aura.to_i32(), 0, 0, 0, 0,
                 0, 1, 2, 3, 0, 0]
     let words = [0x0867400bu32, 0xfe7b4008, 0x0437400a, 0x0a65200f]
     let fields = [0xf8a707d2u32, 0xf00100d2, 0xf09507d2, 0xf08a0e55]
@@ -83,7 +82,7 @@ priv fn check_plant_inks(effects: u32, aura: u32, mode: i32, expected: [u32]) {
     let palette = [0u32, 0, 0, 0, 0, 0, 0xff040404]
     let pixels = [0u32; 4]
     let vis = [0u32; 4]
-    assert compose_splat(draw, 0, words, fields, ramps, noise, light, palette, 4, 1, mut pixels, mut vis) == 4
+    assert compose_splat(draw, 0, words, fields, ramps, noise, light, palette, [0i32; 72], 4, 1, mut pixels, mut vis) == 4
     for i in 0..4 { assert pixels[i] == expected[i] }
 }
 
@@ -111,10 +110,10 @@ test "ground lights shadows before marks and hides ground-only marks behind plan
     noise[65] = 249
     let light = [2i32, 128, 0, 0, 576, 0, 4, 2]
     let palette = [0u32, 0, 0, 0, 0, 0, 0xff040404]
-    let vis = [0u32, 1, 2, 3, 0, 1, 0, 1]
+    let vis = [0u32, 1, 131072, 131073, 0, 1, 0, 1]
     let pixels = [99u32; 8]
     let marks = [0x80000006u32, 10, 0x80000007, 11, 0x80000002, 12, 3, 13, 8, 14, 0, 15]
-    assert compose_ground_stamp(ground, noise, light, palette, marks, 5, 4, 2, vis, mut pixels) == 9
+    assert compose_ground_stamp(ground, noise, light, palette, [0i32; 72], marks, 5, 4, 2, vis, mut pixels) == 9
     assert pixels[0] == 0xff326b94 && pixels[1] == 0xff1a4259
     assert pixels[2] == 99 && pixels[3] == 13
     assert pixels[4] == 0xff32658c && pixels[5] == 0xff14202b

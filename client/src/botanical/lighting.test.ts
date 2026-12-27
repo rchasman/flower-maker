@@ -1,3 +1,4 @@
+import { PLANT_KEY } from "./emitters.ts";
 import { expect, test } from "bun:test";
 import { BIO_PATTERNS } from "../data/flower-enums.ts";
 import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
@@ -63,7 +64,7 @@ test("archival preserves the original frame and the other five lights change pla
       visibility.every(
         (v, i) =>
           v === original.visibility[i] ||
-          (v <= 1 && original.visibility[i]! <= 1),
+          (v < PLANT_KEY && original.visibility[i]! < PLANT_KEY),
       ),
     ).toBeTrue();
     expect(pixels.every(c => c >>> 24 === 255)).toBeTrue();
@@ -71,7 +72,7 @@ test("archival preserves the original frame and the other five lights change pla
       expect(pixels[mark.index]).toBe(mark.color);
     for (const other of frames)
       expect(
-        pixels.some((c, i) => visibility[i]! > 1 && c !== other[i]),
+        pixels.some((c, i) => visibility[i]! >= PLANT_KEY && c !== other[i]),
       ).toBeTrue();
     frames.push(pixels);
   }
@@ -193,12 +194,13 @@ test("archival stipple darkens soil below and right, behind plants and selection
   const other = { ...caster, footX: 122, footY: 166 };
   const alone = cast("archival", 0, [other]);
   const together = cast("archival", 0, [other, caster]);
-  const overlap = shadows.filter(i => alone.visibility[i] === 2);
+  const overlap = shadows.filter(i => alone.visibility[i] === PLANT_KEY);
   expect(overlap.length).toBeGreaterThan(0);
   expect(
     overlap.every(
       i =>
-        together.visibility[i] === 2 && together.pixels[i] === alone.pixels[i],
+        together.visibility[i] === PLANT_KEY &&
+        together.pixels[i] === alone.pixels[i],
     ),
   ).toBeTrue();
 });
@@ -269,9 +271,9 @@ test("cyan emission and glow never add gold to crimson and blue pigments", () =>
   const { pixels, visibility } = render("archival", 0, [
     { ...flower, tile: -1, plate, ambience, pulse: 1, glow: 1 },
   ]);
-  expect(visibility.some(v => v > 1)).toBeTrue();
+  expect(visibility.some(v => v >= PLANT_KEY)).toBeTrue();
   expect(
-    pixels.some((c, i) => visibility[i]! > 1 && c === PALETTE[13]),
+    pixels.some((c, i) => visibility[i]! >= PLANT_KEY && c === PALETTE[13]),
   ).toBeFalse();
 });
 
@@ -315,7 +317,7 @@ test("directional and all-around auras light the plant, not the background or ma
       pixels.every(
         (c, i) =>
           c >>> 24 === 255 &&
-          (original.visibility[i]! > 1 || c === original.pixels[i]),
+          (original.visibility[i]! >= PLANT_KEY || c === original.pixels[i]),
       ),
     ).toBeTrue();
     for (const mark of unpackMarks(marks))

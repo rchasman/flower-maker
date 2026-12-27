@@ -10,12 +10,10 @@ describe("drawerReducer", () => {
     expect(initialDrawerState(true)).toEqual({
       panel: "grow",
       selectedId: null,
-      combineSource: null,
     });
     expect(initialDrawerState(false)).toEqual({
       panel: null,
       selectedId: null,
-      combineSource: null,
     });
   });
 
@@ -25,7 +23,6 @@ describe("drawerReducer", () => {
     expect(next).toEqual({
       panel: "stems",
       selectedId: 42,
-      combineSource: null,
     });
   });
 
@@ -39,43 +36,21 @@ describe("drawerReducer", () => {
     expect(s2.panel).toBeNull();
   });
 
-  it("handles Escape in order: cancel combine, clear selection, close drawer", () => {
-    let s: DrawerState = { panel: "stems", selectedId: 7, combineSource: 7 };
-    s = drawerReducer(s, { type: "escape" });
-    expect(s).toEqual({ panel: "stems", selectedId: 7, combineSource: null });
-    s = drawerReducer(s, { type: "escape" });
-    expect(s).toEqual({
-      panel: "stems",
-      selectedId: null,
-      combineSource: null,
-    });
-    s = drawerReducer(s, { type: "escape" });
-    expect(s).toEqual({ panel: null, selectedId: null, combineSource: null });
+  it("clears selection before closing the drawer on Escape", () => {
+    const selected: DrawerState = { panel: "stems", selectedId: 7 };
+    const all = drawerReducer(selected, { type: "escape" });
+    expect(all).toEqual({ panel: "stems", selectedId: null });
+    expect(drawerReducer(all, { type: "escape" })).toEqual(
+      initialDrawerState(false),
+    );
   });
 
-  it("clears selection and combineSource when the referenced flower disappears", () => {
-    const start: DrawerState = {
-      panel: "stems",
-      selectedId: 10,
-      combineSource: 11,
-    };
+  it("clears selection when the referenced flower disappears", () => {
+    const start: DrawerState = { panel: "stems", selectedId: 10 };
     const next = drawerReducer(start, {
-      type: "syncSessions",
-      sids: new Set([1, 2, 11]),
-    });
-    expect(next).toEqual({
-      panel: "stems",
-      selectedId: null,
-      combineSource: 11,
-    });
-    const afterBoth = drawerReducer(next, {
       type: "syncSessions",
       sids: new Set([1, 2]),
     });
-    expect(afterBoth).toEqual({
-      panel: "stems",
-      selectedId: null,
-      combineSource: null,
-    });
+    expect(next).toEqual({ panel: "stems", selectedId: null });
   });
 });

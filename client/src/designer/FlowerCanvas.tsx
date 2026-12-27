@@ -7,6 +7,7 @@ import {
 import { generateSoilBed } from "../botanical/bed.ts";
 import { ROOT_X, ROOT_Y } from "../botanical/bake.ts";
 import { createCanvasPress, engravedPlate } from "../botanical/canvasPress.ts";
+import { packEmitters } from "../botanical/emitters.ts";
 import { unpackRgb } from "../botanical/inks.ts";
 import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
 import { clamp } from "../botanical/raster.ts";
@@ -226,8 +227,12 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       for (const [sid, p] of plants) {
         const spec = next.get(sid);
         if (spec === specs.get(sid)) continue;
-        p.base = parsePlantTraits(spec, sid, p.base);
-        if (!p.resolved && spec !== undefined && !targets.has(sid)) {
+        const streaming = targets.has(sid);
+        p.base = streaming
+          ? parsePlantTraits(spec, sid, p.base)
+          : parsePlantTraits(spec, sid);
+        if (!streaming && spec !== undefined) {
+          pending.delete(p);
           p.onto = 1;
           p.resolved = true;
           p.bucket = 128;
@@ -479,7 +484,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             }
           : undefined,
     });
-    frame = { instances, marks, shakeX, shakeY, light, time };
+    const emitters = packEmitters(
+      instances,
+      time,
+      shakeX,
+      shakeY,
+      reduced.matches,
+    );
+    frame = { instances, marks, shakeX, shakeY, light, emitters, time };
     press.draw(frame);
     labels.update({
       plants,

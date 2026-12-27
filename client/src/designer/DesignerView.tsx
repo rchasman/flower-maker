@@ -89,6 +89,19 @@ export function DesignerView({
   const canvasRef = useRef<FlowerCanvasHandle>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const [namingTargets, setNamingTargets] = useState(() => new Set<number>());
+  const namingSids = useMemo(() => {
+    if (!namingTargets.size) return namingTargets;
+    // A merge archives both parents. Its new session points back to the drop target.
+    const pending = new Set(namingTargets);
+    for (const row of partOverrides) {
+      if (!row.partPath.startsWith("constituent:")) continue;
+      const target = /^merge:\d+\+(\d+)$/.exec(row.forkedFrom)?.[1];
+      if (target && namingTargets.has(Number(target)))
+        pending.add(Number(row.sessionId));
+    }
+    return pending;
+  }, [namingTargets, partOverrides]);
   const mergingRef = useRef<Set<number>>(new Set());
 
   const ownSessions = useMemo(
@@ -187,40 +200,39 @@ export function DesignerView({
     };
   }, [conn]);
 
-  const merge = useCallback(
-    (sidA: number, sidB: number, at: [number, number] | null) => {
+  const handleMergeDrop = useCallback(
+    (dragSid: number, targetSid: number, x: number, y: number) => {
       const merging = mergingRef.current;
-      if (!conn || merging.has(sidA) || merging.has(sidB)) {
-        simRef.current?.hold(BigInt(sidA), false);
+      if (!conn || merging.has(dragSid) || merging.has(targetSid)) {
+        simRef.current?.hold(BigInt(dragSid), false);
         return;
       }
-      merging.add(sidA);
-      merging.add(sidB);
-      void handleMerge(conn, sidA, sidB, at)
+      merging.add(dragSid);
+      merging.add(targetSid);
+      void handleMerge(
+        conn,
+        dragSid,
+        targetSid,
+        toServerPosition(x, y),
+        pending => {
+          setNamingTargets(previous => {
+            const next = new Set(previous);
+            if (pending) next.add(targetSid);
+            else next.delete(targetSid);
+            return next;
+          });
+        },
+      )
         .catch(() => false)
         .then(merged => {
-          if (!merged) simRef.current?.hold(BigInt(sidA), false);
+          if (!merged) simRef.current?.hold(BigInt(dragSid), false);
         })
         .finally(() => {
-          merging.delete(sidA);
-          merging.delete(sidB);
+          merging.delete(dragSid);
+          merging.delete(targetSid);
         });
     },
     [conn],
-  );
-
-  const handleMergeDrop = useCallback(
-    (dragSid: number, targetSid: number, x: number, y: number) =>
-      merge(dragSid, targetSid, toServerPosition(x, y)),
-    [merge],
-  );
-
-  const handleFeedCombine = useCallback(
-    (source: number, target: number) => {
-      dispatchDrawer({ type: "finishCombine" });
-      merge(source, target, null);
-    },
-    [merge],
   );
 
   const handleFlowerDrag = useCallback((sid: number, x: number, y: number) => {
@@ -243,20 +255,9 @@ export function DesignerView({
     [conn],
   );
 
-  const handleFlowerClick = useCallback(
-    (sid: number) => {
-      if (drawer.combineSource !== null) {
-        if (drawer.combineSource !== sid) {
-          handleFeedCombine(drawer.combineSource, sid);
-        } else {
-          dispatchDrawer({ type: "cancelCombine" });
-        }
-        return;
-      }
-      dispatchDrawer({ type: "selectFlower", sid });
-    },
-    [drawer.combineSource, handleFeedCombine],
-  );
+  const handleFlowerClick = useCallback((sid: number) => {
+    dispatchDrawer({ type: "selectFlower", sid });
+  }, []);
 
   const handleDelete = useCallback(
     (sid: number) => {
@@ -336,12 +337,6 @@ export function DesignerView({
     [ownSessions, drawer.selectedId],
   );
 
-  const selectedConstituents = useMemo(() => {
-    if (!selectedSession) return [];
-    const rows = overridesMap.get(String(selectedSession.id)) ?? [];
-    return constituentsFrom(rows);
-  }, [selectedSession, overridesMap]);
-
   const navItems: readonly { id: DrawerPanel; label: string }[] = [
     { id: "grow", label: "Grow" },
     { id: "stems", label: "Stems" },
@@ -367,6 +362,8 @@ export function DesignerView({
     if (drawer.panel === "stems") {
       if (selectedSession) {
         const sid = Number(selectedSession.id);
+        const activeOverrides =
+          overridesMap.get(String(selectedSession.id)) ?? [];
         return (
           <Drawer
             title="Specimen"
@@ -375,12 +372,11 @@ export function DesignerView({
             <SpecimenPanel
               session={selectedSession}
               specYaml={specBySessionId.get(sid)}
-              constituents={selectedConstituents}
+              constituents={constituentsFrom(activeOverrides)}
+              activeOverrides={activeOverrides}
+              isNaming={namingSids.has(sid)}
               arrangementMeta={arrangementMetaMap.get(sid)}
               onBackToAll={() => dispatchDrawer({ type: "clearSelection" })}
-              onCombine={id =>
-                dispatchDrawer({ type: "startCombine", sid: id })
-              }
               onDelete={handleDelete}
               onSplitConstituent={handleSplitConstituent}
               onRemoveConstituent={handleRemoveConstituent}
@@ -395,14 +391,8 @@ export function DesignerView({
             specBySessionId={specBySessionId}
             overridesBySessionId={overridesMap}
             arrangementMetaMap={arrangementMetaMap}
-            selectedId={drawer.selectedId}
-            combineSource={drawer.combineSource}
-            onSelect={sid => dispatchDrawer({ type: "selectFlower", sid })}
-            onStartCombine={sid =>
-              dispatchDrawer({ type: "startCombine", sid })
-            }
-            onCancelCombine={() => dispatchDrawer({ type: "cancelCombine" })}
-            onCombine={handleFeedCombine}
+            namingSids={namingSids}
+            onSelect={handleFlowerClick}
             onDelete={handleDelete}
             onSplitConstituent={handleSplitConstituent}
             onRemoveConstituent={handleRemoveConstituent}

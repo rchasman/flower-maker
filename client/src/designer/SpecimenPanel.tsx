@@ -2,7 +2,7 @@ import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
 import { isRecord, parseSpec } from "../lib/utils.ts";
 import { useSession } from "../session/SessionProvider.tsx";
 import type { ArrangementMeta } from "../spacetime/arrangements.ts";
-import type { FlowerSession } from "../spacetime/types.ts";
+import type { FlowerSession, FlowerPartOverride } from "../spacetime/types.ts";
 import {
   ConstituentList,
   flowerName,
@@ -17,7 +17,8 @@ interface SpecimenPanelProps extends ConstituentActions {
   constituents: readonly Constituent[];
   arrangementMeta?: ArrangementMeta | null;
   onBackToAll: () => void;
-  onCombine: (sid: number) => void;
+  activeOverrides: readonly FlowerPartOverride[];
+  isNaming: boolean;
   onDelete: (sid: number) => void;
 }
 
@@ -27,7 +28,8 @@ export function SpecimenPanel({
   constituents,
   arrangementMeta,
   onBackToAll,
-  onCombine,
+  activeOverrides,
+  isNaming,
   onDelete,
   onSplitConstituent,
   onRemoveConstituent,
@@ -61,11 +63,20 @@ export function SpecimenPanel({
         >
           ← All stems
         </button>
-        <h2>{arrangementMeta?.name ?? flowerName(spec, session.prompt)}</h2>
+        <h2 data-updating={isNaming}>
+          {arrangementMeta?.name ?? flowerName(spec, session.prompt)}
+        </h2>
+        {isNaming && (
+          <p className="naming-status" role="status">
+            <span className="growing-dot" aria-hidden="true" /> Naming bouquet
+            &amp; writing notes…
+          </p>
+        )}
         {typeof scientific === "string" && scientific && (
           <p className="scientific-name serif">{scientific}</p>
         )}
-        {arrangementMeta?.harmony_note && (
+        {isNaming && <p className="harmony-note">Writing description…</p>}
+        {!isNaming && arrangementMeta?.harmony_note && (
           <p className="harmony-note">{arrangementMeta.harmony_note}</p>
         )}
       </header>
@@ -114,29 +125,21 @@ export function SpecimenPanel({
           />
         </section>
       )}
-      <section className="designer-section">
-        <h2>Edit traits</h2>
-        <PartEditor
-          key={sid}
-          conn={conn}
-          sessionId={sid}
-          spec={specYaml ?? ""}
-        />
-      </section>
-      <footer className="specimen-footer">
-        <div className="designer-actions">
-          <button type="button" className="btn" onClick={() => onCombine(sid)}>
-            Combine
-          </button>
-          <button
-            type="button"
-            className="btn btn--danger"
-            onClick={() => onDelete(sid)}
-          >
-            Delete
-          </button>
-        </div>
-      </footer>
+      <PartEditor
+        key={sid}
+        conn={conn}
+        sessionId={sid}
+        spec={specYaml ?? ""}
+        activeOverrides={activeOverrides}
+      >
+        <button
+          type="button"
+          className="btn btn--danger btn--sm"
+          onClick={() => onDelete(sid)}
+        >
+          Delete
+        </button>
+      </PartEditor>
     </div>
   );
 }

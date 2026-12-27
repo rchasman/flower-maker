@@ -1,7 +1,7 @@
 namespace botanical
 
 @export("bk_abi")
-pub fn bk_abi() -> u32 { 2u32 }
+pub fn bk_abi() -> u32 { 3u32 }
 
 @export("bk_mix_ink")
 pub fn bk_mix_ink(c: u32, ink: u32, a: u32) -> u32 {
@@ -44,21 +44,21 @@ pub fn bk_marks_finish(light: [i32], palette: [u32], width: u32, mut slots: [u32
 }
 
 @export("bk_shadow")
-pub fn bk_shadow(draw: [i32], instance: u32, words: [u32], noise: [u8], light: [i32],
+pub fn bk_shadow(draw: [i32], instance: u32, words: [u32], fields: [u32], noise: [u8],
                       width: u32, height: u32, mut visibility: [u32]) -> u32 {
-    compose_shadow(draw, instance, words, noise, light, width, height, mut visibility)
+    compose_shadow(draw, instance, words, fields, noise, width, height, mut visibility)
 }
 
 @export("bk_splat")
 pub fn bk_splat(draw: [i32], instance: u32, words: [u32], fields: [u32], ramps: [u32],
-                     noise: [u8], light: [i32], palette: [u32], width: u32, height: u32,
+                     noise: [u8], light: [i32], palette: [u32], emitters: [i32], width: u32, height: u32,
                      mut pixels: [u32], mut visibility: [u32]) -> u32 {
-    compose_splat(draw, instance, words, fields, ramps, noise, light, palette, width, height, mut pixels, mut visibility)
+    compose_splat(draw, instance, words, fields, ramps, noise, light, palette, emitters, width, height, mut pixels, mut visibility)
 }
 
 @export("bk_ground_stamp")
-pub fn bk_ground_stamp(ground: [u32], noise: [u8], light: [i32], palette: [u32],
+pub fn bk_ground_stamp(ground: [u32], noise: [u8], light: [i32], palette: [u32], emitters: [i32],
                             marks: [u32], mark_count: u32, width: u32, height: u32,
                             visibility: [u32], mut pixels: [u32]) -> u32 {
-    compose_ground_stamp(ground, noise, light, palette, marks, mark_count, width, height, visibility, mut pixels)
+    compose_ground_stamp(ground, noise, light, palette, emitters, marks, mark_count, width, height, visibility, mut pixels)
 }

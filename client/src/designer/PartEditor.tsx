@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { DbConnection } from "../spacetime/types.ts";
+import { useState, type ReactNode } from "react";
+import type { DbConnection, FlowerPartOverride } from "../spacetime/types.ts";
 import { getNestedValue, isRecord, parseSpec } from "../lib/utils.ts";
 import {
   AURA_KINDS,
@@ -29,6 +29,8 @@ interface PartEditorProps {
   conn: DbConnection | null;
   sessionId: number;
   spec: string;
+  activeOverrides?: readonly FlowerPartOverride[];
+  children?: ReactNode;
 }
 
 // ── Field schema ───────────────────────────────────────────────────────────
@@ -171,6 +173,7 @@ const TAXONOMY: TaxonomySection[] = [
     label: "Effects",
     fields: [
       pick("aura.kind", "aura", AURA_KINDS),
+      color("aura.color", "aura color"),
       unit("aura.opacity", "aura opacity"),
       num("aura.radius", "aura radius", 0, 3, 0.1),
       pick("ornamentation.particles.0.kind", "particles", PARTICLE_KINDS),
@@ -191,6 +194,7 @@ const TAXONOMY: TaxonomySection[] = [
         "bioluminescence",
         BIO_PATTERNS,
       ),
+      color("ornamentation.bioluminescence.color", "glow color"),
       unit("ornamentation.bioluminescence.intensity", "bioluminescent glow"),
     ],
   },
@@ -316,7 +320,14 @@ function FieldInput({
   );
 }
 
-export function PartEditor({ sessionId, spec, conn }: PartEditorProps) {
+export function PartEditor({
+  sessionId,
+  spec,
+  conn,
+  activeOverrides = [],
+  children,
+}: PartEditorProps) {
+  const savedPaths = new Set(activeOverrides.map(row => row.partPath));
   const [changes, setChanges] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -331,14 +342,24 @@ export function PartEditor({ sessionId, spec, conn }: PartEditorProps) {
     setFailed(false);
     try {
       await Promise.all(
-        Object.entries(changes).map(([path, value]) =>
-          conn.reducers.forkPart({
+        Object.entries(changes).map(([path, value]) => {
+          if (value === "") {
+            // Each fork inserts a new row. Clear the whole history for this field.
+            return Promise.all(
+              activeOverrides
+                .filter(row => row.partPath === path)
+                .map(row =>
+                  conn.reducers.deletePartOverride({ overrideId: row.id }),
+                ),
+            );
+          }
+          return conn.reducers.forkPart({
             sessionId: BigInt(sessionId),
             partPath: path,
             overrideJson: value,
             forkedFrom: path,
-          }),
-        ),
+          });
+        }),
       );
       setChanges({});
     } catch {
@@ -349,85 +370,119 @@ export function PartEditor({ sessionId, spec, conn }: PartEditorProps) {
   }
 
   return (
-    <fieldset className="trait-editor" disabled={saving}>
-      {TAXONOMY.map(section => (
-        <details key={section.key}>
-          <summary>{section.label}</summary>
-          {section.fields.map(field => {
-            const { path, label } = field;
-            const current = displayValueFor(
-              field,
-              getNestedValue(parsed, path),
-            );
-            return (
-              <label
-                key={path}
-                className="trait-field"
-                data-edited={path in changes}
-              >
-                <span>{label.charAt(0).toUpperCase() + label.slice(1)}</span>
-                <FieldInput
-                  field={field}
-                  value={changes[path] ?? current}
-                  onChange={value => {
-                    setChanges(previous => {
-                      const next = { ...previous };
-                      if (!value || value === current) delete next[path];
-                      else next[path] = value;
-                      return next;
-                    });
-                  }}
-                />
-              </label>
-            );
-          })}
-          {section.key === "petals" && layers.length > 1 && (
-            <div className="caption">
-              <p>Additional petal layers (read-only)</p>
-              {layers.slice(1).map((raw, i) => {
-                const layer = isRecord(raw) ? raw : {};
+    <>
+      <section className="designer-section">
+        <h2>Edit traits</h2>
+        <fieldset className="trait-editor" disabled={saving}>
+          {TAXONOMY.map(section => (
+            <details key={section.key}>
+              <summary>{section.label}</summary>
+              {section.fields.map(field => {
+                const { path, label } = field;
+                const current = displayValueFor(
+                  field,
+                  getNestedValue(parsed, path),
+                );
+                function change(value: string) {
+                  setChanges(previous => {
+                    const next = { ...previous };
+                    if (
+                      value === current ||
+                      (value === "" && !savedPaths.has(path))
+                    )
+                      delete next[path];
+                    else next[path] = value;
+                    return next;
+                  });
+                }
+                const clearing = changes[path] === "";
                 return (
-                  <p key={i}>
-                    Layer {i + 2}:{" "}
-                    {typeof layer.count === "number" ? layer.count : ""}{" "}
-                    {typeof layer.shape === "string" ? layer.shape : ""} petals
-                    {typeof layer.edge_style === "string"
-                      ? `, ${layer.edge_style} edges`
-                      : ""}
-                  </p>
+                  <div key={path} className="trait-row">
+                    <label
+                      className="trait-field"
+                      data-edited={path in changes}
+                    >
+                      <span>
+                        {label.charAt(0).toUpperCase() + label.slice(1)}
+                      </span>
+                      <FieldInput
+                        field={field}
+                        value={
+                          field.type === "color" && clearing
+                            ? current
+                            : (changes[path] ?? current)
+                        }
+                        onChange={change}
+                      />
+                    </label>
+                    {field.type === "color" && savedPaths.has(path) && (
+                      <button
+                        type="button"
+                        className="btn btn--quiet btn--sm"
+                        disabled={clearing}
+                        onClick={() => change("")}
+                        aria-label={`Use default ${label}`}
+                      >
+                        Default
+                      </button>
+                    )}
+                  </div>
                 );
               })}
-            </div>
-          )}
-        </details>
-      ))}
-      {count > 0 && (
-        <div className="designer-actions trait-actions">
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={!conn}
-            onClick={apply}
-          >
-            Apply changes ({count})
-          </button>
-          <button
-            type="button"
-            className="btn btn--quiet"
-            onClick={() => {
-              setChanges({});
-              setFailed(false);
-            }}
-          >
-            Reset
-          </button>
-          {failed && (
-            <p role="alert" className="error-note">
-              Some changes could not be saved. Try again.
-            </p>
-          )}
-        </div>
-      )}
-    </fieldset>
+              {section.key === "petals" && layers.length > 1 && (
+                <div className="caption">
+                  <p>Additional petal layers (read-only)</p>
+                  {layers.slice(1).map((raw, i) => {
+                    const layer = isRecord(raw) ? raw : {};
+                    return (
+                      <p key={i}>
+                        Layer {i + 2}:{" "}
+                        {typeof layer.count === "number" ? layer.count : ""}{" "}
+                        {typeof layer.shape === "string" ? layer.shape : ""}{" "}
+                        petals
+                        {typeof layer.edge_style === "string"
+                          ? `, ${layer.edge_style} edges`
+                          : ""}
+                      </p>
+                    );
+                  })}
+                </div>
+              )}
+            </details>
+          ))}
+        </fieldset>
+      </section>
+      <footer className="specimen-footer">
+        {count > 0 && (
+          <div className="designer-actions trait-actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={!conn || saving}
+              onClick={apply}
+            >
+              Apply changes ({count})
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm"
+              disabled={saving}
+              onClick={() => {
+                setChanges({});
+                setFailed(false);
+              }}
+            >
+              Reset
+            </button>
+            {failed && (
+              <p role="alert" className="error-note">
+                Some changes could not be saved. Try again.
+              </p>
+            )}
+          </div>
+        )}
+        {children}
+      </footer>
+    </>
   );
 }

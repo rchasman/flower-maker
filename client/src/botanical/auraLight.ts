@@ -55,13 +55,28 @@ export function dischargeSlots(
   return slots;
 }
 
-const PRISM_INKS = [
+export function dischargeFlash(
+  time: number,
+  seed: number,
+  speed: number,
+  storm = false,
+) {
+  let flash = 0;
+  for (const slot of dischargeSlots(seed, time * speed, storm)) {
+    if (slot.active) return 255;
+    if (slot.afterglow)
+      flash = Math.max(flash, Math.round((255 * (0.32 - slot.age)) / 0.2));
+  }
+  return flash;
+}
+
+export const PRISM_INKS = [
   PALETTE[20]!,
   PALETTE[13]!,
   PALETTE[8]!,
   PALETTE[24]!,
   PALETTE[28]!,
-] as const;
+];
 
 export function auraPlantLight(
   kind: string,

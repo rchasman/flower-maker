@@ -27,6 +27,35 @@ export function flowerName(
   );
 }
 
+type ConstituentGroup = {
+  key: string;
+  name: string;
+  shape: string | undefined;
+  count: number;
+  indices: number[];
+};
+
+export function groupConstituents(
+  constituents: readonly Constituent[],
+): ConstituentGroup[] {
+  const groups = new Map<string, ConstituentGroup>();
+  for (const { index, spec } of constituents) {
+    const parsed = parseSpec(spec) ?? {};
+    const name = flowerName(parsed, `Flower ${index + 1}`);
+    const petalShape = getNestedValue(parsed, "petals.layers.0.shape");
+    const shape = typeof petalShape === "string" ? petalShape : undefined;
+    const key = JSON.stringify([name, shape]);
+    const group = groups.get(key);
+    if (group) {
+      group.indices.push(index);
+      group.count++;
+    } else {
+      groups.set(key, { key, name, shape, count: 1, indices: [index] });
+    }
+  }
+  return [...groups.values()];
+}
+
 export interface ConstituentActions {
   onSplitConstituent: (sid: number, index: number) => void;
   onRemoveConstituent: (sid: number, index: number) => void;
@@ -45,39 +74,43 @@ export function ConstituentList({
 }: ConstituentListProps) {
   return (
     <ul className="constituents">
-      {constituents.map(({ index, spec }) => {
-        const parsed = parseSpec(spec) ?? {};
-        const name = flowerName(parsed, `Flower ${index + 1}`);
-        const shape = getNestedValue(parsed, "petals.layers.0.shape");
-        return (
-          <li key={index}>
-            <div className="stem-description">
-              <span>{name}</span>
-              {typeof shape === "string" && (
-                <span className="caption">
-                  {shape.replaceAll("_", " ")} petals
-                </span>
+      {groupConstituents(constituents).map(
+        ({ key, name, shape, count, indices }) => {
+          const index = indices.at(-1);
+          if (index === undefined) return null;
+          return (
+            <li key={key}>
+              {count > 1 && (
+                <span className="constituent-count mono">{count}×</span>
               )}
-            </div>
-            <div className="designer-actions">
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => onSplitConstituent(sid, index)}
-              >
-                Plant separately
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm btn--danger"
-                onClick={() => onRemoveConstituent(sid, index)}
-              >
-                Remove
-              </button>
-            </div>
-          </li>
-        );
-      })}
+              <div className="stem-description">
+                <span className="serif">{name}</span>
+                {shape && (
+                  <span className="caption">
+                    {shape.replaceAll("_", " ")} petals
+                  </span>
+                )}
+              </div>
+              <div className="designer-actions">
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => onSplitConstituent(sid, index)}
+                >
+                  {count > 1 ? "Split 1" : "Plant separately"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--danger"
+                  onClick={() => onRemoveConstituent(sid, index)}
+                >
+                  {count > 1 ? "Remove 1" : "Remove"}
+                </button>
+              </div>
+            </li>
+          );
+        },
+      )}
     </ul>
   );
 }

@@ -1,3 +1,4 @@
+import { plantCasts } from "./emitters.ts";
 import { ROOT_X, ROOT_Y } from "./bake.ts";
 import { plantEffects } from "./canvasPress.ts";
 import { instanceBounds, type Instance } from "./placement.ts";
@@ -6,7 +7,7 @@ import { swayOffset } from "./wind.ts";
 
 // Plant headers precede all column indices and interleaved (row, sway) pairs.
 // Word offsets are shared by press.wgsl and the Blood compositor.
-export const PLANT_WORDS = 15;
+export const PLANT_WORDS = 19;
 
 export function packDrawList(
   frame: PressFrame,
@@ -65,6 +66,10 @@ export function packDrawList(
     words[k + 12] = bioCore;
     words[k + 13] = auraInk;
     words[k + 14] = auraParams;
+    words.set(
+      plantCasts(i, words[k]!, words[k + 1]!, frame.light, frame.emitters),
+      k + 15,
+    );
     for (let u = left; u < right; u++)
       words[cursor++] = ROOT_X + Math.floor(u / growth + 0.5);
     for (let v = top; v < bottom; v++) {
