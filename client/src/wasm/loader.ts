@@ -1,10 +1,7 @@
-// WASM module loader for the rapier2d-based garden simulation.
-// Loads the wasm-pack output from client/src/wasm/pkg/
-
+import type { BloodContext } from "../botanical/bloodWasm.ts";
+import { getKernels, initKernels } from "../botanical/kernels.ts";
+import { getNestedValue, parseSpec } from "../lib/utils.ts";
 import { FLOATS_PER_FLOWER, HEADER_FLOATS } from "./loop.ts";
-
-let simulation: GardenSim | null = null;
-const STUB_MAX_FLOWERS = 64;
 
 export interface GardenSim {
   upsert_flower(
@@ -31,83 +28,194 @@ export interface GardenSim {
   flower_count(): number;
 }
 
+let simulation: GardenSim | undefined;
+
 export async function loadWasm(): Promise<GardenSim> {
-  if (simulation) return simulation;
-
-  try {
-    // Dynamic import — wasm-pack output lives in pkg/
-    const mod = await import("./pkg/client_wasm.js" as string);
-    await mod.default();
-    simulation = new mod.GardenSimulation() as GardenSim;
-    console.log("[wasm] GardenSimulation loaded");
-    return simulation;
-  } catch (err) {
-    console.warn("[wasm] Failed to load — wasm-pack build needed:", err);
-    simulation = createStub();
-    return simulation;
-  }
-}
-
-export function getSimulation(): GardenSim | null {
+  await initKernels();
+  const { blood } = getKernels();
+  if (!blood) throw new Error("Garden simulation requires Blood WASM");
+  simulation ??= createBloodGardenSim(blood);
   return simulation;
 }
 
-function createStub(): GardenSim {
-  console.warn("[wasm] Using stub simulation");
-  const flowers = new Map<number, { x: number; y: number; spec: string }>();
-  let bed = {
-    left: -Infinity,
-    top: -Infinity,
-    right: Infinity,
-    bottom: Infinity,
-  };
+// blood/botanical/src/sim.blood: x, y, vx, vy, radius, mass, state, progress, ghost, active.
+const SIM_BODY_STRIDE = 10;
+const SIM_RENDER_STRIDE = 5;
+const WILTING = 2;
+
+function numeric(value: unknown, fallback: number) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
+  const mem = blood.memory;
+  const bodiesBuf = mem.buffer();
+  const renderOutBuf = mem.buffer();
+  const bedBuf = mem.buffer();
+  const paramsOutBuf = mem.buffer();
+  const bedPtr = bedBuf(4 * 4);
+  const paramsPtr = paramsOutBuf(2 * 4);
+  let capacity = 64;
+  let bodiesPtr = bodiesBuf(capacity * SIM_BODY_STRIDE * 4);
+  let renderPtr = 0;
+  let renderOutLength = 0;
+  let hasBed = 0;
+  let frame = 0;
+  const sids: bigint[] = [];
+  const sidToSlot = new Map<bigint, number>();
+  const freeSlots: number[] = [];
+  const renderOffsets: number[] = [];
+  let highWater = 0;
+
+  function bodies() {
+    return mem.f32(bodiesPtr, highWater * SIM_BODY_STRIDE);
+  }
+
+  function addSlot(sid: bigint) {
+    if (!freeSlots.length && highWater === capacity) {
+      // buffer() releases the old allocation, so snapshot before resizing.
+      const saved = bodies().slice();
+      bodiesPtr = bodiesBuf(capacity * 2 * SIM_BODY_STRIDE * 4);
+      capacity *= 2;
+      bodies().set(saved);
+    }
+    const slot = freeSlots.pop() ?? highWater++;
+    sids[slot] = sid;
+    sidToSlot.set(sid, slot);
+    renderOffsets[slot] = -1;
+    const offset = slot * SIM_BODY_STRIDE;
+    const data = bodies();
+    data.fill(0, offset, offset + SIM_BODY_STRIDE);
+    data[offset + 9] = 1;
+    return slot;
+  }
+
+  function release(slot: number) {
+    sidToSlot.delete(sids[slot]!);
+    freeSlots.push(slot);
+  }
+
+  function applySpec(slot: number, spec: Record<string, unknown>) {
+    const thickness = numeric(
+      getNestedValue(spec, "structure.stem.thickness"),
+      0.3,
+    );
+    const height = numeric(getNestedValue(spec, "structure.stem.height"), 0.5);
+    const heads = numeric(getNestedValue(spec, "inflorescence.head_count"), 1);
+    blood.bk_sim_body_params(
+      thickness,
+      height,
+      Math.max(1, heads),
+      paramsPtr,
+      2,
+    );
+    bodies().set(mem.f32(paramsPtr, 2), slot * SIM_BODY_STRIDE + 4);
+  }
+
+  function move(slot: number, x: number, y: number) {
+    const data = bodies();
+    const offset = slot * SIM_BODY_STRIDE;
+    data[offset] = x;
+    data[offset + 1] = y;
+    data[offset + 2] = 0;
+    data[offset + 3] = 0;
+  }
 
   return {
-    upsert_flower(sid: bigint, spec: string, x: number, y: number) {
-      flowers.set(Number(sid), { x, y, spec });
+    upsert_flower(sid, yaml, x, y) {
+      const spec = parseSpec(yaml);
+      if (!spec) return;
+      const slot = sidToSlot.get(sid) ?? addSlot(sid);
+      applySpec(slot, spec);
+      move(slot, x, y);
     },
-    update_spec(sid: bigint, spec: string) {
-      const f = flowers.get(Number(sid));
-      if (f) f.spec = spec;
-      return f !== undefined;
+    update_spec(sid, yaml) {
+      const slot = sidToSlot.get(sid);
+      if (slot === undefined) return false;
+      const spec = parseSpec(yaml);
+      if (spec) applySpec(slot, spec);
+      return true;
     },
-    wilt_flower(sid: bigint) {
-      flowers.delete(Number(sid));
+    wilt_flower(sid) {
+      const slot = sidToSlot.get(sid);
+      if (slot === undefined) return;
+      const offset = slot * SIM_BODY_STRIDE;
+      const data = bodies();
+      if (data[offset + 6] === WILTING) return;
+      data[offset + 6] = WILTING;
+      data[offset + 7] = 0;
+      data[offset + 8] = 1;
     },
-    remove_flower(sid: bigint) {
-      flowers.delete(Number(sid));
+    remove_flower(sid) {
+      const slot = sidToSlot.get(sid);
+      if (slot === undefined) return;
+      bodies()[slot * SIM_BODY_STRIDE + 9] = 0;
+      release(slot);
     },
-    hold() {
-      // the stub has no collisions to pass through
+    hold(sid, held) {
+      const slot = sidToSlot.get(sid);
+      if (slot === undefined) return;
+      const offset = slot * SIM_BODY_STRIDE;
+      const data = bodies();
+      data[offset + 8] = Number(held || data[offset + 6] === WILTING);
     },
-    set_bed(left: number, top: number, right: number, bottom: number) {
-      bed = { left, top, right, bottom };
+    set_body_position(sid, x, y) {
+      const slot = sidToSlot.get(sid);
+      if (slot !== undefined) move(slot, x, y);
     },
-    set_body_position(sid: bigint, x: number, y: number) {
-      const f = flowers.get(Number(sid));
-      if (f) {
-        f.x = Math.max(bed.left, Math.min(bed.right, x));
-        f.y = Math.max(bed.top, Math.min(bed.bottom, y));
+    set_bed(left, top, right, bottom) {
+      mem.f32(bedPtr, 4).set([left, top, right, bottom]);
+      hasBed = 1;
+    },
+    tick(dt) {
+      if (!sidToSlot.size) return 0;
+      renderPtr = renderOutBuf(capacity * SIM_RENDER_STRIDE * 4);
+      const count = blood.bk_sim_step(
+        bodiesPtr,
+        highWater * SIM_BODY_STRIDE,
+        highWater,
+        dt,
+        bedPtr,
+        4,
+        hasBed,
+        renderPtr,
+        capacity * SIM_RENDER_STRIDE,
+      );
+      renderOutLength = count * SIM_RENDER_STRIDE;
+      const out = mem.f32(renderPtr, renderOutLength);
+      for (let i = 0; i < out.length; i += SIM_RENDER_STRIDE) {
+        renderOffsets[out[i]!] = i;
       }
-    },
-    tick() {
-      return flowers.size;
-    },
-    render_buffer_size() {
-      return HEADER_FLOATS + STUB_MAX_FLOWERS * FLOATS_PER_FLOWER;
-    },
-    write_to_buffer(buf: Float32Array) {
-      const visible = [...flowers.entries()].slice(0, STUB_MAX_FLOWERS);
-      buf[0] = visible.length;
-      buf[1] = (buf[1] ?? 0) + 1;
-      for (const [i, [sid, f]] of visible.entries()) {
-        const off = HEADER_FLOATS + i * FLOATS_PER_FLOWER;
-        buf.set([sid, f.x, f.y, 1, 1], off);
+      if (count < sidToSlot.size) {
+        const data = bodies();
+        for (const slot of sidToSlot.values()) {
+          if (data[slot * SIM_BODY_STRIDE + 9] === 0) release(slot);
+        }
       }
-      return visible.length;
+      return count;
     },
-    flower_count() {
-      return flowers.size;
+    write_to_buffer(buf) {
+      if (buf.length < HEADER_FLOATS) return 0;
+      const data = bodies();
+      // Positions may change between ticks. Only animation comes from the last step.
+      const out = mem.f32(renderPtr, renderOutLength);
+      let cursor = HEADER_FLOATS;
+      for (const [sid, slot] of sidToSlot) {
+        if (cursor + FLOATS_PER_FLOWER > buf.length) break;
+        const offset = slot * SIM_BODY_STRIDE;
+        const record = renderOffsets[slot]!;
+        buf[cursor++] = Number(sid);
+        buf[cursor++] = data[offset]!;
+        buf[cursor++] = data[offset + 1]!;
+        buf[cursor++] = record < 0 ? 0.85 : out[record + 3]!;
+        buf[cursor++] = record < 0 ? 0 : out[record + 4]!;
+      }
+      const count = (cursor - HEADER_FLOATS) / FLOATS_PER_FLOWER;
+      buf[0] = count;
+      buf[1] = frame++;
+      return count;
     },
+    render_buffer_size: () => HEADER_FLOATS + capacity * FLOATS_PER_FLOWER,
+    flower_count: () => sidToSlot.size,
   };
 }

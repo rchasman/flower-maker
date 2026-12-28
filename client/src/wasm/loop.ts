@@ -11,7 +11,7 @@ export interface FlowerRenderData {
   alpha: number;
 }
 
-// SharedArrayBuffer layout constants (must match buffer.rs)
+// SharedArrayBuffer layout constants
 export const FLOATS_PER_FLOWER = 5;
 export const HEADER_FLOATS = 2;
 
@@ -40,12 +40,12 @@ function ensurePoolCapacity(needed: number): void {
 let animFrameId: number | null = null;
 let lastTime = 0;
 
-/** Shared render buffer — allocated once, reused every frame. */
+/** Shared render buffer — grows with the simulation capacity. */
 let sharedBuffer: Float32Array | null = null;
 
 function getOrCreateBuffer(sim: GardenSim): Float32Array {
-  if (sharedBuffer) return sharedBuffer;
   const size = sim.render_buffer_size();
+  if (sharedBuffer && sharedBuffer.length >= size) return sharedBuffer;
   sharedBuffer = new Float32Array(allocateBackingStore(size * 4));
   return sharedBuffer;
 }
@@ -85,7 +85,6 @@ export function startLoop(sim: GardenSim, onRender: RenderCallback) {
   if (animFrameId !== null) return;
 
   lastTime = performance.now();
-  const buf = getOrCreateBuffer(sim);
 
   function frame(time: number) {
     const dt = Math.min((time - lastTime) / 1000, 0.05); // cap at 50ms
@@ -98,6 +97,7 @@ export function startLoop(sim: GardenSim, onRender: RenderCallback) {
     }
 
     try {
+      const buf = getOrCreateBuffer(sim);
       sim.write_to_buffer(buf);
       onRender(pool, readFromBuffer(buf));
     } catch (err) {
