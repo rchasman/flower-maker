@@ -6,7 +6,7 @@ export function getKernels() {
 export function setKernels(kernels: BotanicalKernels) {
   active = kernels;
 }
-export const ABI = 6;
+export const ABI = 7;
 type NumericExport = (...args: number[]) => number;
 
 function isFunction(value: unknown): value is NumericExport {
@@ -125,9 +125,11 @@ function bindBlood({ exports }: WebAssembly.Instance) {
     bk_engrave: required(exports, "bk_engrave", 20),
     bk_aura_heat: required(exports, "bk_aura_heat", 8),
     bk_aura_stipple: required(exports, "bk_aura_stipple", 17),
-    bk_marks_contact: required(exports, "bk_marks_contact", 11),
+    bk_marks_contact: required(exports, "bk_marks_contact", 13),
     bk_marks_plot: required(exports, "bk_marks_plot", 9),
-    bk_marks_finish: required(exports, "bk_marks_finish", 10),
+    bk_marks_finish: required(exports, "bk_marks_finish", 8),
+    bk_sim_body_params: required(exports, "bk_sim_body_params", 5),
+    bk_sim_step: required(exports, "bk_sim_step", 9),
     bk_shadow: required(exports, "bk_shadow", 13),
     bk_splat: required(exports, "bk_splat", 23),
     bk_ground_stamp: required(exports, "bk_ground_stamp", 19),
