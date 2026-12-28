@@ -18,6 +18,7 @@ import { useSession } from "../session/SessionProvider.tsx";
 import { DEFAULT_MODEL } from "../settings/ModelPicker.tsx";
 import { ChatPanel } from "../social/ChatPanel.tsx";
 import {
+  flowerCountEntry,
   inheritedMeta,
   overridesBySession,
   type ArrangementMeta,
@@ -162,13 +163,21 @@ export function DesignerView({
     [partOverrides],
   );
 
+  const flowerCounts = useMemo(
+    () => new Map(sessions.map(flowerCountEntry)),
+    [sessions],
+  );
+
   const arrangementMetaMap = useMemo(() => {
     const map = new Map<number, ArrangementMeta | null>();
     for (const s of ownSessions) {
-      map.set(Number(s.id), inheritedMeta(String(s.id), overridesMap));
+      map.set(
+        Number(s.id),
+        inheritedMeta(String(s.id), overridesMap, flowerCounts),
+      );
     }
     return map;
-  }, [ownSessions, overridesMap]);
+  }, [ownSessions, overridesMap, flowerCounts]);
 
   const stemCount = useMemo(
     () =>

@@ -308,8 +308,8 @@ pub fn remove_constituent(ctx: &ReducerContext, session_id: u64, constituent_ind
     let session = require_session_owner(ctx, session_id)?;
 
     // Gather all constituent overrides for this session, sorted by index
-    let mut constituents: Vec<(u64, u32)> = ctx.db.part_override().iter()
-        .filter(|o| o.session_id == session_id && o.part_path.starts_with("constituent:"))
+    let mut constituents: Vec<(u64, u32)> = ctx.db.part_override().idx_override_session().filter(session_id)
+        .filter(|o| o.part_path.starts_with("constituent:"))
         .filter_map(|o| {
             let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
             Some((o.id, idx))
@@ -330,8 +330,8 @@ pub fn remove_constituent(ctx: &ReducerContext, session_id: u64, constituent_ind
     ctx.db.part_override().id().delete(target_id);
 
     // Re-index remaining constituents to be contiguous (0, 1, 2, ...)
-    let remaining: Vec<(u64, String)> = ctx.db.part_override().iter()
-        .filter(|o| o.session_id == session_id && o.part_path.starts_with("constituent:"))
+    let remaining: Vec<(u64, String)> = ctx.db.part_override().idx_override_session().filter(session_id)
+        .filter(|o| o.part_path.starts_with("constituent:"))
         .map(|o| (o.id, o.part_path.clone()))
         .collect();
 
@@ -497,8 +497,7 @@ pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
 /// When adding a new table that references session_id, add its cleanup below.
 fn cascade_delete_session_data(ctx: &ReducerContext, session_id: u64) {
     // part_override → session_id
-    let override_ids: Vec<u64> = ctx.db.part_override().iter()
-        .filter(|o| o.session_id == session_id)
+    let override_ids: Vec<u64> = ctx.db.part_override().idx_override_session().filter(session_id)
         .map(|o| o.id)
         .collect();
     for oid in override_ids {
@@ -554,8 +553,8 @@ pub fn split_constituent(ctx: &ReducerContext, session_id: u64, constituent_inde
     }
 
     // Gather all constituent overrides
-    let mut constituents: Vec<(u64, u32, String, String)> = ctx.db.part_override().iter()
-        .filter(|o| o.session_id == session_id && o.part_path.starts_with("constituent:"))
+    let mut constituents: Vec<(u64, u32, String, String)> = ctx.db.part_override().idx_override_session().filter(session_id)
+        .filter(|o| o.part_path.starts_with("constituent:"))
         .filter_map(|o| {
             let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
             Some((o.id, idx, o.override_json.clone(), o.forked_from.clone()))
@@ -603,8 +602,8 @@ pub fn split_constituent(ctx: &ReducerContext, session_id: u64, constituent_inde
     ctx.db.part_override().id().delete(target_id);
 
     // Re-index remaining constituents
-    let mut remaining: Vec<(u64, u32)> = ctx.db.part_override().iter()
-        .filter(|o| o.session_id == session_id && o.part_path.starts_with("constituent:"))
+    let mut remaining: Vec<(u64, u32)> = ctx.db.part_override().idx_override_session().filter(session_id)
+        .filter(|o| o.part_path.starts_with("constituent:"))
         .filter_map(|o| {
             let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
             Some((o.id, idx))
@@ -684,6 +683,10 @@ pub fn merge_sessions(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    if session_a_id == session_b_id {
+        return Err("Cannot merge a flower with itself".to_string());
+    }
+
     // Both sessions must be owned by the caller and in Designing status
     let session_a = require_session_owner(ctx, session_a_id)?;
     let session_b = require_session_owner(ctx, session_b_id)?;
@@ -760,6 +763,34 @@ pub fn merge_sessions(
         ..session_b
     });
 
+    // The child owns the stems. Retain the parents' merge links for late AI metadata.
+    for parent_id in [session_a_id, session_b_id] {
+        let mut constituents = Vec::new();
+        let mut has_lineage = false;
+        for row in ctx.db.part_override().idx_override_session().filter(parent_id) {
+            if row.part_path.starts_with("constituent:") {
+                constituents.push(row);
+            } else if row.part_path == "lineage" {
+                has_lineage = true;
+            }
+        }
+        if !has_lineage {
+            if let Some(source) = constituents.iter().find(|row| row.forked_from.starts_with("merge:")) {
+                ctx.db.part_override().insert(FlowerPartOverride {
+                    id: 0,
+                    session_id: parent_id,
+                    part_path: "lineage".to_string(),
+                    override_json: String::new(),
+                    forked_from: source.forked_from.clone(),
+                    created_at: ctx.timestamp,
+                });
+            }
+        }
+        for row in constituents {
+            ctx.db.part_override().id().delete(row.id);
+        }
+    }
+
     if let Some(user) = ctx.db.user().identity().find(ctx.sender()) {
         ctx.db.user().identity().update(User {
             current_session_id: Some(child_session.id),
@@ -784,9 +815,12 @@ pub fn set_merge_arrangement(
     ai_arrangement_json: String,
 ) -> Result<(), String> {
     let merged_from = format!("merge:{}+{}", session_a_id, session_b_id);
-    let child_id = ctx.db.part_override().iter()
-        .find(|o| o.forked_from == merged_from && o.part_path.starts_with("constituent:"))
-        .map(|o| o.session_id)
+    let child_id = ctx.db.flower_session().iter()
+        .filter(|s| s.owner == ctx.sender())
+        .find(|s| ctx.db.part_override().idx_override_session().filter(s.id)
+            .any(|o| o.forked_from == merged_from
+                && (o.part_path.starts_with("constituent:") || o.part_path == "lineage")))
+        .map(|s| s.id)
         .ok_or_else(|| format!("No arrangement merged from {session_a_id} and {session_b_id}"))?;
     require_session_owner(ctx, child_id)?;
 

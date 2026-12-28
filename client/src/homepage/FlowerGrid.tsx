@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "../session/SessionProvider.tsx";
 import {
   arrangementFlowers,
+  flowerCountEntry,
   inheritedMeta,
   overridesBySession,
   type ArrangementFlower,
@@ -105,27 +106,39 @@ export function FlowerGrid({
     return () => clearTimeout(timer);
   }, [nextExpiry, expiryTick]);
 
-  const arrangements = useMemo(() => {
-    const grouped = overridesBySession(partOverrides);
+  const flowerCounts = useMemo(
+    () => new Map(sessions.map(flowerCountEntry)),
+    [sessions],
+  );
+
+  const { overridesMap, constituentMap } = useMemo(() => {
+    const overridesMap = overridesBySession(partOverrides);
     const constituentMap = new Map<string, ArrangementFlower[]>();
-    const arrangementMetaMap = new Map<string, ArrangementMeta>();
-    for (const [id, rows] of grouped) {
+    for (const [id, rows] of overridesMap) {
       constituentMap.set(id, arrangementFlowers(rows));
-      const meta = inheritedMeta(id, grouped);
-      if (meta) arrangementMetaMap.set(id, meta);
     }
-    return { constituentMap, arrangementMetaMap };
+    return { overridesMap, constituentMap };
   }, [partOverrides]);
+
+  const arrangementMetaMap = useMemo(() => {
+    const metaMap = new Map<string, ArrangementMeta>();
+    for (const id of overridesMap.keys()) {
+      const meta = inheritedMeta(id, overridesMap, flowerCounts);
+      if (meta) metaMap.set(id, meta);
+    }
+    return metaMap;
+  }, [overridesMap, flowerCounts]);
 
   const previews = useMemo(
     () => ({
-      ...arrangements,
+      constituentMap,
+      arrangementMetaMap,
       growthBySessionId,
       specBySessionId: new Map(
         specs.map(spec => [String(spec.sessionId), spec]),
       ),
     }),
-    [arrangements, specs, growthBySessionId],
+    [constituentMap, arrangementMetaMap, specs, growthBySessionId],
   );
 
   const byOwner = useMemo(() => {

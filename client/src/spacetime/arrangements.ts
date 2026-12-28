@@ -437,9 +437,10 @@ function arrangementMeta(overrides: OverrideRows): ArrangementMeta | null {
 /** The two sessions an arrangement was merged from, or null for one that was not. */
 function mergedFrom(overrides: OverrideRows): [string, string] | null {
   for (const row of overrides.values()) {
-    if (!row.partPath.startsWith("constituent:")) continue;
+    if (row.partPath !== "lineage" && !row.partPath.startsWith("constituent:"))
+      continue;
     const parents = row.forkedFrom?.match(/^merge:(\d+)\+(\d+)$/);
-    return parents ? [parents[1]!, parents[2]!] : null;
+    if (parents) return [parents[1]!, parents[2]!];
   }
   return null;
 }
@@ -452,6 +453,7 @@ function mergedFrom(overrides: OverrideRows): [string, string] | null {
 export function inheritedMeta(
   sessionId: string,
   bySession: ReadonlyMap<string, OverrideRows>,
+  flowerCounts?: ReadonlyMap<string, number>,
 ): ArrangementMeta | null {
   const memo = new Map<string, ArrangementMeta | null>();
   function lookup(id: string): ArrangementMeta | null {
@@ -469,7 +471,10 @@ export function inheritedMeta(
     const parents = mergedFrom(rows);
     if (!parents) return null;
     const size = (sid: string) =>
-      Math.max(1, countConstituents(bySession.get(sid) ?? []));
+      Math.max(
+        1,
+        flowerCounts?.get(sid) ?? countConstituents(bySession.get(sid) ?? []),
+      );
     const [larger, smaller] =
       size(parents[0]) >= size(parents[1]) ? parents : [parents[1], parents[0]];
     const inherited = lookup(larger) ?? lookup(smaller);
@@ -479,6 +484,14 @@ export function inheritedMeta(
     return { ...inherited, composition: rest };
   }
   return lookup(sessionId);
+}
+
+/** Archived sessions retain their flower count even after their stems are pruned. */
+export function flowerCountEntry(session: {
+  id: bigint;
+  flowerCount: number;
+}): [string, number] {
+  return [String(session.id), Math.max(1, Number(session.flowerCount) || 1)];
 }
 
 /** Overrides grouped by session id. */
