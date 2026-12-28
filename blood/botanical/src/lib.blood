@@ -28,6 +28,16 @@ pub fn bk_aura_stipple(cfg: [f64], rows: [i32], inks: [u32], noise: [u8], dist: 
     aura_stipple(cfg, rows, inks, noise, dist, grid, mut slots, mut marks, count)
 }
 
+@export("bk_aura_scan")
+pub fn bk_aura_scan(cfg: [f64], rows: [i32], noise: [u8], dist: [u16], mut out: [f64]) -> u32 {
+    aura_scan(cfg, rows, noise, dist, mut out)
+}
+
+@export("bk_aura_eval")
+pub fn bk_aura_eval(cfg: [f64], cands: [f64], cand_count: u32, inks: [u32], noise: [u8], grid: [f32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    aura_eval(cfg, cands, cand_count, inks, noise, grid, mut slots, mut marks, count)
+}
+
 @export("bk_marks_contact")
 pub fn bk_marks_contact(cfg: [i32], radii: [f64], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
     marks_contact_ellipse(cfg, radii, noise, palette, mut slots, mut marks, count)

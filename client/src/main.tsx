@@ -13,12 +13,22 @@ import "./styles/shell.css";
 
 installKeyboardInset();
 
-void initKernels().then(() => {
-  createRoot(document.getElementById("root")!).render(
-    <StrictMode>
-      <AuthProvider {...oidcConfig}>
-        <App />
-      </AuthProvider>
-    </StrictMode>,
-  );
-});
+const root = createRoot(document.getElementById("root")!);
+void initKernels().then(
+  () => {
+    root.render(
+      <StrictMode>
+        <AuthProvider {...oidcConfig}>
+          <App />
+        </AuthProvider>
+      </StrictMode>,
+    );
+  },
+  () => {
+    root.render(
+      <p role="alert">
+        WebAssembly with SIMD is required to run Flower Maker.
+      </p>,
+    );
+  },
+);

@@ -4,12 +4,16 @@ import {
   BIO_PATTERNS,
   PARTICLE_KINDS,
 } from "../data/flower-enums.ts";
-import { composeFrame, engraveReference } from "./canvasPress.ts";
+import { composeFrame } from "./canvasPress.ts";
 import { LIGHT_MODES, packLightUniform } from "./lighting.ts";
 import { buildMarks } from "./marks.ts";
 import { expandInstances, type Instance } from "./placement.ts";
 import { PlateCache } from "./plates.ts";
-import { computeSilhouette } from "./silhouette.ts";
+import {
+  computeSilhouette,
+  engraveReference,
+  createReferenceKernels,
+} from "./referenceOracle.ts";
 import { parsePlantTraits } from "./traits.ts";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -22,7 +26,7 @@ import {
   loadKernels,
 } from "./kernels.ts";
 import { mixInk } from "./lighting.ts";
-import { hash } from "./raster.ts";
+import { dna01, hash } from "./raster.ts";
 import stamp from "./wasm/botanical_blood.json";
 
 const bytes = readFileSync(
@@ -37,12 +41,12 @@ test("the bundled Blood library has no host dependencies and matches its sources
   expect(stamp.bloodVersion).toStartWith("blood ");
 });
 
-test("preload installs ABI 6 once and its mixer matches the TS oracle", async () => {
+test("preload installs ABI 7 once and its mixer matches the TS oracle", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   await initKernels();
   expect(getKernels().blood).toBe(blood);
-  expect(blood.bk_abi()).toBe(6);
+  expect(blood.bk_abi()).toBe(7);
   for (let i = 0; i < 256; i++) {
     const c = hash(i + 1),
       ink = hash(i + 257),
@@ -69,7 +73,7 @@ test("scratch views follow the current memory after growth", () => {
   }
 });
 
-test("an incompatible module falls back to TS without replacing the installed backend", async () => {
+test("an incompatible module fails to load without replacing the installed backend", async () => {
   const active = getKernels();
   const empty = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
   const fallback = await loadKernels(async () => instantiateBloodSync(empty));
@@ -87,7 +91,7 @@ function flower(name: string, seed = 43) {
 }
 function reference<T>(
   run: () => T,
-  kernels: ReturnType<typeof getKernels> = {},
+  kernels: ReturnType<typeof getKernels> = createReferenceKernels(),
 ) {
   const active = getKernels();
   setKernels(kernels);
@@ -233,34 +237,125 @@ test("Blood marks clear slots, retain earlier frames and preserve TS ordering fo
   }
 });
 
-test("ABI 5 is rejected even when all kernel exports exist", async () => {
+test("Blood caches each plume at 15 Hz and reuses its static gap across buckets", () => {
+  const blood = instantiateBloodSync(bytes);
+  const reuse: number[] = [];
+  const native = createBloodKernels({
+    ...blood,
+    bk_aura_heat(...args) {
+      reuse.push(blood.memory.f64(args[4]!, args[5]!)[12]!);
+      return blood.bk_aura_heat(...args);
+    },
+  });
+  const p = flower("Rose");
+  const plants: Instance[] = ["Flame", "Shadow"].map(aura => ({
+    ...p,
+    part: "front",
+    ambience: { ...p.ambience!, aura, auraSpeed: 1.3, particles: [] },
+  }));
+  for (const tick of [10.1, 10.9, 11.1, 11.9]) {
+    const time = (tick - dna01(p.seed, 711)) / 15;
+    const draw = () => buildMarks(view, plants, { time });
+    const expected = reference(draw);
+    expect(reference(draw, native)).toEqual(expected);
+  }
+  expect(reuse).toEqual([0, 0, 1, 1]);
+});
+
+test("stationary Blood poses reuse sparse samples but not stale clipping or sway", () => {
+  const blood = instantiateBloodSync(bytes);
+  let scans = 0,
+    evaluations = 0;
+  const native = createBloodKernels({
+    ...blood,
+    bk_aura_scan(...args) {
+      scans++;
+      return blood.bk_aura_scan(...args);
+    },
+    bk_aura_eval(...args) {
+      evaluations++;
+      return blood.bk_aura_eval(...args);
+    },
+  });
+  const p = flower("Rose");
+  const plant: Instance = {
+    ...p,
+    part: "front",
+    footX: 8,
+    growth: 0.45,
+    ambience: { ...p.ambience!, aura: "Solar", particles: [] },
+  };
+  const draw = (time: number, shakeX: number, bend: number) => {
+    const render = () =>
+      buildMarks(view, [{ ...plant, bend }], { time, shakeX });
+    expect(reference(render, native)).toEqual(reference(render));
+  };
+  draw(0, 0, 0);
+  draw(1, 0, 0);
+  draw(2, 0, 0);
+  expect(scans).toBe(1);
+  expect(evaluations).toBe(2);
+  draw(3, 15, -7);
+  draw(4, 15, -7);
+  draw(5, 0, 0);
+  expect(scans).toBe(2);
+  expect(evaluations).toBe(4);
+});
+
+test("Blood contact renders wide vessel ellipses exactly and recovers after a trap", () => {
+  const blood = instantiateBloodSync(bytes);
+  let calls = 0;
+  const native = createBloodKernels({
+    ...blood,
+    bk_marks_contact(...args) {
+      const count = blood.bk_marks_contact(...args);
+      if (++calls === 1) throw new WebAssembly.RuntimeError("contact trap");
+      return count;
+    },
+  });
+  const vessel: Instance = { ...flower("Rose"), part: "vessel", baseR: 64.75 };
+  const draw = () =>
+    buildMarks(view, [vessel], {
+      selectedId: vessel.id,
+      shakeX: 3,
+      shakeY: -2,
+    });
+  const expected = reference(draw);
+  expect(expected.count).toBeGreaterThan(0);
+  expect(() => reference(draw, native)).toThrow("contact trap");
+  expect(reference(draw, native)).toEqual(expected);
+  expect(calls).toBe(2);
+});
+
+test("ABI 6 is rejected even when all kernel exports exist", async () => {
   const blood = getKernels().blood;
   if (!blood) throw new Error("Missing Blood preload");
   const fallback = await loadKernels(async () => ({
     ...blood,
-    bk_abi: () => 5,
+    bk_abi: () => 6,
   }));
   expect(fallback).toEqual({});
-  const pixels = reference(() => render(scene(), "lantern"), fallback);
-  expect(pixels).toEqual(render(scene(), "lantern"));
+  expect(() => reference(() => render(scene(), "lantern"), fallback)).toThrow(
+    "Blood botanical kernels not initialized",
+  );
   expect(getKernels().blood).toBe(blood);
 });
 
-test("blocked WASM renders the same frame with the TS fallback", async () => {
+test("blocked WASM cannot silently select a TS renderer", async () => {
   const fallback = await loadKernels(() =>
     Promise.reject(new Error("blocked")),
   );
   expect(fallback).toEqual({});
-  expect(getKernels().blood?.bk_abi()).toBe(6);
-  const expected = reference(() => render(scene(), "lantern"), fallback);
-  expect(expected.visibility.includes(PLANT_KEY + 1)).toBeTrue();
-  expect(render(scene(), "lantern")).toEqual(expected);
+  expect(getKernels().blood?.bk_abi()).toBe(7);
+  expect(() => reference(() => render(scene(), "lantern"), fallback)).toThrow(
+    "Blood botanical kernels not initialized",
+  );
 });
 
 // This function also runs in Chromium, so resolve its dependencies relative to the page.
 async function compareGardenFrames(webgpu: boolean) {
   const kernels = await import("./kernels.ts");
-  const canvas = await import("./canvasPress.ts");
+  const canvas = await import("./referenceOracle.ts");
   const lighting = await import("./lighting.ts");
   const emitters = await import("./emitters.ts");
   const placement = await import("./placement.ts");
@@ -268,8 +363,8 @@ async function compareGardenFrames(webgpu: boolean) {
   const traits = await import("./traits.ts");
   await kernels.initKernels();
   const { blood, compose } = kernels.getKernels();
-  if (!compose || blood?.bk_abi() !== 6)
-    throw new Error("Expected Blood ABI 6");
+  if (!compose || blood?.bk_abi() !== 7)
+    throw new Error("Expected Blood ABI 7");
   const press = webgpu
     ? await (await import("./webgpuPress.ts")).tryCreateWebGpuPress()
     : null;
@@ -419,7 +514,7 @@ async function compareGardenFrames(webgpu: boolean) {
   return frames;
 }
 
-test("ABI 6 and TS agree on bouquets, mixed emitters, signed shadows, shake and growth in every mode", async () => {
+test("ABI 7 and TS agree on bouquets, mixed emitters, signed shadows, shake and growth in every mode", async () => {
   expect(await compareGardenFrames(false)).toBe(48);
 });
 

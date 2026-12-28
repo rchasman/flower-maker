@@ -1,6 +1,6 @@
 namespace botanical
 
-// Fingerprints from fields.ts stipple, in AURA_KINDS order, cover positions AND inks.
+// Fingerprints from referenceOracle.ts stippleReference, in AURA_KINDS order, cover positions AND inks.
 @overflow(wrap)
 priv fn check_stipple(slots: [u32], marks: [u32], count: u32, expected: u32) {
     assert count > 0
@@ -50,6 +50,14 @@ test "clipped Solar samples sway and grain before applying shake" {
     let slots = [0u32; 48]
     let marks = [0u32; 96]
     let count = aura_stipple(cfg, rows, inks, noise, dist, [0.0f32], mut slots, mut marks, 0)
+    let tiny = [0.0f64; 10]
+    let needed = aura_scan(cfg, rows, noise, dist, mut tiny)
+    assert needed >= count
+    let candidates = [0.0f64; 480]
+    assert aura_scan(cfg, rows, noise, dist, mut candidates) == needed
+    for i in 0..10 { assert candidates[i] == tiny[i] }
+    assert marks_finish_v2([0i32], 8, mut slots, mut marks, count) == count
+    assert aura_eval(cfg, candidates, needed, inks, noise, [0.0f32], mut slots, mut marks, 0) == count
     let pixels = [5u32, 6, 12, 13, 19, 22, 29, 36, 39, 43, 46]
     let colors = [10u32, 20, 10, 20, 10, 20, 20, 20, 20, 20, 20]
     assert count == 11
@@ -75,6 +83,7 @@ test "all 16 aura fields match TS dots, stay porous and fade before the box edge
     let grid = [0.0f32; 9000]
     let marks = [0u32; 18818]
     let slots = [0u32; 9409]
+    let candidates = [0.0f64; 30000]
     for kind in 0i32..16 {
         cfg[0] = kind.to_f64()
         if kind == ETHEREAL || kind == SHADOW || kind == FLAME {
@@ -82,6 +91,11 @@ test "all 16 aura fields match TS dots, stay porous and fade before the box edge
             assert aura_heat_grid(dist, noise, heat, mut grid) == 2250
         }
         let count = aura_stipple(cfg, rows, inks, noise, dist, grid, mut slots, mut marks, 0)
+        check_stipple(slots, marks, count, expected[kind.to_u32()])
+        assert marks_finish_v2([0i32], 97, mut slots, mut marks, count) == count
+        let needed = aura_scan(cfg, rows, noise, dist, mut candidates)
+        assert needed <= 3000 && needed >= count
+        assert aura_eval(cfg, candidates, needed, inks, noise, grid, mut slots, mut marks, 0) == count
         check_stipple(slots, marks, count, expected[kind.to_u32()])
         assert marks_finish_v2([0i32], 97, mut slots, mut marks, count) == count
     }

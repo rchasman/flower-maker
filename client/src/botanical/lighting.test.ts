@@ -1,13 +1,13 @@
+import { composeReference, lightToneDelta } from "./referenceOracle.ts";
 import { PLANT_KEY } from "./emitters.ts";
 import { expect, spyOn, test } from "bun:test";
 import { BIO_PATTERNS } from "../data/flower-enums.ts";
 import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
 import { getKernels } from "./bloodWasm.ts";
-import { composeFrame, composeReference } from "./canvasPress.ts";
+import { composeFrame } from "./canvasPress.ts";
 import { PALETTE } from "./inks.ts";
 import {
   LIGHT_MODES,
-  lightToneDelta,
   mixInk,
   packLightUniform,
   type LightMode,

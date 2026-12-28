@@ -25,7 +25,6 @@ import type { composeFrame } from "./canvasPress.ts";
 import type { buildMarks } from "./marks.ts";
 import type { getSilhouette } from "./silhouette.ts";
 
-// Absent hooks leave the reference paths in use.
 export interface BotanicalKernels {
   readonly blood?: ReturnType<typeof instantiateBloodSync>;
   readonly silhouette?: typeof getSilhouette;
@@ -43,18 +42,14 @@ export async function loadKernels(
 ): Promise<BotanicalKernels> {
   try {
     return createBloodKernels(await load());
-  } catch (error) {
-    console.warn(
-      "Blood unavailable, using TypeScript botanical kernels",
-      error,
-    );
+  } catch {
     return {};
   }
 }
 
 export function initKernels(): Promise<void> {
-  ready ??= loadKernels().then(kernels => {
-    setKernels(kernels);
+  ready ??= fetchBlood().then(blood => {
+    setKernels(createBloodKernels(blood));
   });
   return ready;
 }

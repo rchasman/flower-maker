@@ -124,6 +124,8 @@ function bindBlood({ exports }: WebAssembly.Instance) {
     bk_silhouette: required(exports, "bk_silhouette", 12),
     bk_engrave: required(exports, "bk_engrave", 20),
     bk_aura_heat: required(exports, "bk_aura_heat", 8),
+    bk_aura_scan: required(exports, "bk_aura_scan", 10),
+    bk_aura_eval: required(exports, "bk_aura_eval", 16),
     bk_aura_stipple: required(exports, "bk_aura_stipple", 17),
     bk_marks_contact: required(exports, "bk_marks_contact", 13),
     bk_marks_plot: required(exports, "bk_marks_plot", 9),
