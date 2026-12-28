@@ -21,17 +21,17 @@ test "stem thresholds select four bodies and extra heads grow radius and mass up
 }
 
 test "free motion damps both velocities without gravity or an unset bed" {
-    let bodies = [2.0f32, 3.0, -18.0, 12.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let bodies = [2.0f32, 3.0, -36.0, 24.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
     let render = [0.0f32; 5]
-    assert sim_step(mut bodies, 1, 0.25, [0.0f32; 4], 0, mut render) == 1
-    assert bodies[2] == -12.0 && bodies[3] == 8.0
+    assert sim_step(mut bodies, 1, 0.5, [0.0f32; 4], 0, mut render) == 1
+    assert bodies[2] == -6.0 && bodies[3] == 4.0
     assert bodies[0] == -1.0 && bodies[1] == 5.0
     assert render[1] == -1.0 && render[2] == 5.0
 }
 
 test "a bed stops the foot at each edge and preserves tangential motion" {
-    let bodies = [-1.0f32, 150.0, -3.0, 6.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
-        200.0, 99.0, -6.0, -3.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+    let bodies = [-1.0f32, 150.0, -3.0, 14.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        200.0, 99.0, -14.0, -3.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
         401.0, 301.0, 3.0, 3.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
     let render = [0.0f32; 15]
     assert sim_step(mut bodies, 3, 0.25, [0.0f32, 100.0, 400.0, 300.0], 1, mut render) == 3
@@ -54,11 +54,14 @@ test "a held body passes through its neighbour and separates on release even at 
     }
     bodies[18] = 0.0
     assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    assert bodies[10] != 30.0 && bodies[11] != 50.0
+    for step in 0..48 {
+        assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    }
     let dx = bodies[10] - bodies[0]
     let dy = bodies[11] - bodies[1]
     assert (dx * dx + dy * dy - 400.0).abs() < 0.01
-    assert (bodies[0] + bodies[10] - 60.0).abs() < 0.001
-    assert (bodies[1] + bodies[11] - 100.0).abs() < 0.001
+    assert bodies[0] == 30.0 && bodies[1] == 50.0
 }
 
 test "coincident centers at the origin separate deterministically even with a zero mass anchor" {
@@ -69,7 +72,7 @@ test "coincident centers at the origin separate deterministically even with a ze
     assert bodies[0] == 0.0 && bodies[1] == 0.0
     let x = bodies[10]
     let y = bodies[11]
-    assert (x * x + y * y - 2209.0).abs() < 0.01
+    assert (x * x + y * y - 4.0).abs() < 0.01
     bodies[10] = 0.0
     bodies[11] = 0.0
     assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
@@ -82,18 +85,18 @@ test "coincident centers at the origin separate deterministically even with a ze
     assert bodies[10] == 0.0 && bodies[11] == 0.0
 }
 
-test "overlapping solid flowers settle at the sum of their radii without drifting" {
+test "overlapping solid flowers settle at the sum of their foot radii without drifting" {
     let bodies = [0.0f32, 0.0, 0.0, 0.0, 20.0, 1.0, 1.0, 1.0, 0.0, 1.0,
-        0.0, 30.0, 0.0, 0.0, 27.0, 1.0, 1.0, 1.0, 0.0, 1.0,
-        0.0, 60.0, 0.0, 0.0, 20.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+        0.0, 22.0, 0.0, 0.0, 27.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        0.0, 44.0, 0.0, 0.0, 20.0, 1.0, 1.0, 1.0, 0.0, 1.0]
     let render = [0.0f32; 15]
-    for step in 0..30 {
+    for step in 0..90 {
         assert sim_step(mut bodies, 3, 0.016, [0.0f32], 0, mut render) == 3
     }
-    assert (render[2] - render[7]).abs() >= 46.999
-    assert (render[7] - render[12]).abs() >= 46.999
-    assert (render[2] - render[12]).abs() >= 39.999
-    assert (render[2] + render[7] + render[12] - 90.0).abs() < 0.001
+    assert (render[7] - render[2] - 27.22).abs() < 0.001
+    assert (render[12] - render[7] - 27.22).abs() < 0.001
+    assert (render[2] - render[12]).abs() >= 54.438
+    assert (render[2] + render[7] + render[12] - 66.0).abs() < 0.001
 }
 
 test "a light body takes three times the correction and velocity change of its heavier neighbour" {
@@ -101,9 +104,33 @@ test "a light body takes three times the correction and velocity change of its h
         16.0, 0.0, 0.0, 0.0, 10.0, 3.0, 1.0, 1.0, 0.0, 1.0]
     let render = [0.0f32; 10]
     assert sim_step(mut bodies, 2, 0.1, [0.0f32], 0, mut render) == 2
-    // After damping: momentum 40. With restitution 0.3 the separating speed is 12.
-    assert (bodies[2] - 1.0).abs() < 0.001 && (bodies[12] - 13.0).abs() < 0.001
-    assert (bodies[0] + 2.0).abs() < 0.001 && (bodies[10] - 18.0).abs() < 0.001
+    // Damped momentum 24 gives both bodies speed 6. Split 1.6 px of correction 3:1.
+    assert (bodies[2] - 6.0).abs() < 0.001 && (bodies[12] - 6.0).abs() < 0.001
+    assert (bodies[0] - 1.2).abs() < 0.001 && (bodies[10] - 16.4).abs() < 0.001
+}
+
+test "twelve sprouts around an established flower leave its roots fixed in either slot order" {
+    let bodies = [0.0f32; 130]
+    let render = [0.0f32; 65]
+    for slot in 0..13 {
+        let k = slot * 10
+        bodies[k] = 120.0
+        bodies[k + 1] = 80.0
+        bodies[k + 4] = 43.0
+        bodies[k + 5] = 1.5
+    }
+    bodies[66] = 1.0
+    bodies[67] = 1.0
+    bodies[69] = 1.0
+    assert sim_step(mut bodies, 13, 0.0, [0.0f32], 0, mut render) == 1
+    for slot in 0..13 { bodies[slot * 10 + 9] = 1.0 }
+    for step in 0..120 {
+        assert sim_step(mut bodies, 13, 1.0f32 / 60.0f32, [0.0f32], 0, mut render) == 13
+        assert bodies[60] == 120.0 && bodies[61] == 80.0
+    }
+    assert bodies[66] == 4.0
+    for slot in 0..13 { assert bodies[slot * 10 + 7] == 1.0 }
+    assert bodies[0] != 120.0 || bodies[1] != 80.0
 }
 
 test "bloom eases out from 85 percent to full scale and opacity in 0.6 seconds without overshoot" {
@@ -121,7 +148,8 @@ test "bloom eases out from 85 percent to full scale and opacity in 0.6 seconds w
             assert (render[3] - 0.98125).abs() < 0.00001 && render[4] == 0.875
         }
         if step >= 3 {
-            assert bodies[6] == 1.0 && render[3] == 1.0 && render[4] == 1.0
+            assert render[3] == 1.0 && render[4] == 1.0
+            if step == 3 { assert bodies[6] == 1.0 } else { assert bodies[6] == 4.0 }
         }
     }
 }
