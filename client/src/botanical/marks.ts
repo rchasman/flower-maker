@@ -15,6 +15,7 @@ import {
 import { ARCHIVAL_LIGHT, type LightUniform } from "./lighting.ts";
 import { appendAuraMarks } from "./auras.ts";
 import { NOISE, grainAt } from "./noise.ts";
+import { dna01 } from "./raster.ts";
 import type { Instance } from "./placement.ts";
 import type { GpuAuraJob, PressView } from "./press.ts";
 import { MARK_GROUND, MARK_YIELD_AURA } from "./pressConstants.ts";
@@ -48,6 +49,14 @@ interface Layers {
 export interface MarkOptions {
   [gpuSplit]?: Layers;
   critters?: readonly Critter[];
+  uprooted?: { x: number; y: number; seed: number; sway?: number };
+  soilBursts?: readonly {
+    x: number;
+    y: number;
+    seed: number;
+    age: number;
+    intensity?: number;
+  }[];
   debris?: readonly Debris[];
   light?: LightUniform;
   selectedId?: string | null;
@@ -92,6 +101,74 @@ function hasEffects(p: Instance) {
   return (
     p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel"
   );
+}
+
+function appendUprootRoots(
+  lit: Plot,
+  { x, y, seed, sway = 0 }: NonNullable<MarkOptions["uprooted"]>,
+) {
+  const depth = 14 + Math.round(dna01(seed, 1) * 4);
+  const lean = dna01(seed, 2) * 4 - 2;
+  const count = 4 + Math.round(dna01(seed, 3) * 2);
+  const crumbs = 3 + Math.round(dna01(seed, 4) * 2);
+  // Trace half-pixel steps so even the steep shoulders stay connected.
+  for (let i = 0; i <= count; i++) {
+    const salt = 10 + i * 5;
+    const side = i % 2 ? -1 : 1;
+    const fork = i ? 2 + Math.floor(dna01(seed, salt) * 4) : 0;
+    const end = i ? 9 + Math.round(6 * dna01(seed, salt + 1)) : depth;
+    const spread = i ? side * (9 - i + dna01(seed, salt + 2) * 2) : 0;
+    const curl = 2 * dna01(seed, salt + 3) - 1;
+    const crumb =
+      fork + Math.round((end - fork) * (0.35 + 0.5 * dna01(seed, salt + 4)));
+    for (let row = fork; row <= end; row += 0.5) {
+      const t = (row - fork) / (end - fork);
+      const h = row / depth;
+      const px =
+        x +
+        lean * h +
+        sway * h * h +
+        spread * t * (2 - t) +
+        curl * Math.sin(6 * t);
+      if (!i && t < 0.65) lit(px - 1, y + row, PALETTE[3]!);
+      lit(px, y + row, PALETTE[4 + Number((row + i) % 4 < 1)]!);
+      if (i < crumbs && row === crumb) lit(px + side, y + row, PALETTE[2]!);
+    }
+  }
+  for (let dx = -4; dx <= 4; dx++) {
+    const bottom = Math.round(4 - Math.abs(dx) * 0.7 + dna01(seed, 51 + dx));
+    for (let dy = 1; dy <= bottom; dy++) {
+      const shade =
+        dy === bottom ? 2 : 3 + Number(dna01(seed, 80 + dx * 5 + dy) > 0.6);
+      lit(x + dx, y + dy, PALETTE[shade]!);
+    }
+  }
+}
+
+function appendSoilBursts(
+  put: Plot,
+  lit: Plot,
+  bursts: NonNullable<MarkOptions["soilBursts"]>,
+) {
+  for (const { x, y, seed, age, intensity = 1 } of bursts) {
+    if (age < 0 || age >= 0.48 || intensity <= 0) continue;
+    const count = Math.round((10 + 6 * dna01(seed, 100)) * intensity);
+    const t = age / Math.sqrt(intensity);
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 ? -1 : 1;
+      const flight = 0.23 + 0.25 * dna01(seed, 101 + i);
+      if (t >= flight) continue;
+      const vx = side * (12 + 48 * dna01(seed, 121 + i));
+      const px = x + side * 2 + vx * t * intensity;
+      // Gravity of 500 px/s², with launch velocity chosen to land at flight.
+      const py = y - 250 * t * (flight - t) * intensity;
+      lit(px, py, PALETTE[2 + (i % 3)]!);
+      if (i % 3 === 0 && intensity > 0.5) {
+        put(px, py + 1, PALETTE[1]!);
+        lit(px + side, py, PALETTE[3]!);
+      }
+    }
+  }
 }
 
 export function appendEffects(
@@ -143,6 +220,8 @@ export function appendEffects(
       put(p.x, p.y, color);
       if (p.scale > 0.75) put(p.x + 1, p.y, color);
     }
+  if (options.soilBursts) appendSoilBursts(put, lit, options.soilBursts);
+  if (options.uprooted) appendUprootRoots(lit, options.uprooted);
   layers?.beforeGusts();
   // Gusts take every fifth ray, but never displace another mark.
   for (const burst of options.gustBursts ?? []) {
