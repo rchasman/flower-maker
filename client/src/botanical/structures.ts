@@ -239,28 +239,126 @@ function parterre(
     return stone(d < 0.35 ? 205 : 120);
   });
 }
+const water = (tone: number) => ink(6, 3, tone);
+
+function lily(back: Raster, x: number, y: number, r: number, bloom = false) {
+  back.box(x, y, r, 2.4, (dx, dy) => {
+    if (bloom && oval(dx + 1, dy + 1, 1.4, 1.3)) return stone(8);
+    if (!oval(dx, dy, r, 2.2) || dx > 1 + 2 * Math.abs(dy)) return 0;
+    return ink(6, 2, 88 + 39 * dy + 36 * Math.cos(dx));
+  });
+}
+
+function foam(back: Raster, x: number, y: number, half: number) {
+  back.box(x, y, half, 3, (dx, dy) => {
+    if (!oval(dx, dy, half, 2 + Math.cos(2 * dx))) return 0;
+    return water(36 + 50 * Math.sin(dx * 1.7 + dy * 3));
+  });
+}
+
+function grotto(back: Raster, t: number, crown: number) {
+  course(back, 48, t, crown, (x, h, u) => {
+    const step = Math.floor(u / 15);
+    const roof = crown - 7 * step;
+    if (h > roof) return 0;
+    if (u >= 37) {
+      if (h > roof - 5) return molding(h, roof - 5, roof);
+      if (u > 46) return 0;
+      return stone(h % 10 < 1 ? 215 : 70 + 14 * (u - 37));
+    }
+    if (h > roof - 4) return molding(h, roof - 4, roof);
+    const row = Math.floor(h / 8);
+    const block = x + 8 * (row % 2) + 0.6 * Math.sin(h * 2);
+    if (h % 8 < 1 || fract(block / 16) < 0.08) return stone(231);
+    return stone(
+      119 + 65 * dna01(row, Math.floor(block / 16)) + 12 * Math.sin(3 * h + x),
+    );
+  });
+}
+
+function falls(back: Raster, t: number, crown: number) {
+  for (const x of [-29, 0, 29]) {
+    const from = crown - (x === 0 ? 5 : 12);
+    const half = x === 0 ? 7 : 5;
+    back.box(x, -(from + t) / 2, half + 1, (from - t) / 2, (dx, dy) => {
+      if (Math.abs(dx) > half + 0.65 * Math.sin(dy * 0.5)) return 0;
+      return water(
+        85 + 56 * Math.sin(dx * 2.5) + 34 * Math.sin(dy * 0.6 + 3 * dx),
+      );
+    });
+    foam(back, x, -t, half + 4);
+  }
+}
+
+function bamboo(back: Raster, t: number, crown: number) {
+  // A jointed upright supports the sloping culm. Cut the outlet as a hollow oval.
+  back.box(-39, -(t + crown) / 2, 4, (crown - t) / 2, (dx, dy) =>
+    ink(6, 6, fract(dy / 14) < 0.13 ? 207 : 92 + 26 * dx),
+  );
+  back.box(-34, -crown + 6, 17, 9, (dx, dy) => {
+    const cross = dy - dx * 0.22;
+    if (Math.abs(cross) > 3.7) return 0;
+    return ink(6, 6, fract((dx + 3) / 13) < 0.12 ? 195 : 95 + 25 * cross);
+  });
+  const outlet = -crown + 10;
+  back.box(-17, outlet, 2.5, 4, (dx, dy) => {
+    if (!oval(dx, dy, 2.5, 4)) return 0;
+    return ink(6, 6, oval(dx, dy, 1.5, 2.8) ? 235 : 32);
+  });
+  back.box(-9, outlet + 6, 8, 7, (dx, dy) => {
+    const distance = dy + 6 - 12 * ((dx + 8) / 16) ** 2;
+    return Math.abs(distance) < 1.6 ? water(72 + 48 * distance) : 0;
+  });
+}
+
 function fountain(
   back: Raster,
   front: Raster,
   { width: w, mouth, top, bowls, lipDrop }: StructureLayout,
+  seed: number,
 ) {
   const t = -top;
+  const variant = Math.abs(seed) % 4;
+  const upper = bowls.at(-1)!;
+  const crown = -upper.y + upper.ry;
+  if (variant === 2) grotto(back, t, crown);
+  if (variant === 3) bamboo(back, t, -upper.y + 22);
   course(back, w, t - 8, t + 12, (x, h, u) => {
     const d = h - t;
     if (d > octagon(u, w) + 4 || d < -lipDrop(x)) return 0;
     if (u > mouth || d > lipDrop(x)) return stone(58);
     const ripple = Math.hypot(x, 3 * d);
+    if (variant !== 0)
+      return water(116 + 71 * Math.cos(ripple * 0.74) + 22 * Math.sin(d * 2));
     return ink(
       6,
       3,
       106 + 32 * Math.cos(ripple * 0.46) + 18 * Math.sin(1.4 * d),
     );
   });
+  if (variant === 1) {
+    lily(back, -31, top + 1, 6, true);
+    lily(back, -20, top - 3, 4);
+    lily(back, 26, top + 3, 5);
+    lily(back, 35, top - 2, 4, true);
+    back.box(0, upper.y - 6, 5, 7, (x, dy) => {
+      if (Math.abs(x) > 1.6 + 0.06 * dy * dy) return 0;
+      return water(47 + 41 * Math.cos(2 * x + dy));
+    });
+    foam(back, 0, upper.y - 12, 4);
+  }
+  if (variant === 2) falls(back, t, crown);
   let start = t;
   for (const { y, half, ry } of bowls) {
-    back.box(0, y, half, ry, (x, dy) =>
-      oval(x, dy, half, ry) ? stone(233) : 0,
-    );
+    back.box(0, y, half, ry, (x, dy) => {
+      if (!oval(x, dy, half, ry)) return 0;
+      if (variant === 0) return stone(233);
+      if (!oval(x, dy, half - 2, ry - 0.75)) return stone(46);
+      return water(106 + 68 * Math.cos(Math.hypot(x, 4 * dy)));
+    });
+    if (variant === 1) lily(back, half * 0.55, y, 4, true);
+    if (variant !== 0) foam(back, 0, y, 5);
+    if (variant === 2) continue;
     const end = -y - 8;
     course(front, 6, start, end, (x, h, u) => {
       const f = (h - start) / (end - start);
@@ -280,29 +378,61 @@ function fountain(
       return stone(77 + 75 * (f + 0.3) ** 2 + 6 * drop);
     });
   }
-  for (const [i, bowl] of bowls.entries()) {
-    const lower = bowls[i - 1];
-    const from = bowl.half - 2,
-      to = lower?.half ?? from + 15;
-    const landing = lower ? -lower.y : t;
-    const fall = -bowl.y - landing;
-    course(front, to + 1, landing, -bowl.y + 1, (_x, h, u) => {
-      if (u < from || fract(h / 5) >= 0.7) return 0;
-      const p = (u - from) / 15;
-      // Divide vertical distance by the tangent's length for a constant-width jet.
-      const distance =
-        (h + bowl.y + fall * p * p) / Math.hypot(1, (2 * fall * p) / 15);
-      return Math.abs(distance) <= 0.8 ? ink(6, 3, 79 + 74 * distance) : 0;
-    });
-  }
+  if (variant === 0)
+    for (const [i, bowl] of bowls.entries()) {
+      const lower = bowls[i - 1];
+      const from = bowl.half - 2,
+        to = lower?.half ?? from + 15;
+      const landing = lower ? -lower.y : t;
+      const fall = -bowl.y - landing;
+      course(front, to + 1, landing, -bowl.y + 1, (_x, h, u) => {
+        if (u < from || fract(h / 5) >= 0.7) return 0;
+        const p = (u - from) / 15;
+        // Divide vertical distance by the tangent's length for a constant-width jet.
+        const distance =
+          (h + bowl.y + fall * p * p) / Math.hypot(1, (2 * fall * p) / 15);
+        return Math.abs(distance) <= 0.8 ? ink(6, 3, 79 + 74 * distance) : 0;
+      });
+    }
   course(front, w, 0, t, (x, h, u) => {
     const d = t - lipDrop(x) - h;
-    if (d < 0 || h < 8 - octagon(u, w)) return 0;
+    if (d < 0) return 0;
+    if (variant === 3) {
+      if (h < 12 * (u / w) ** 5 || u > w - 0.08 * Math.max(0, 15 - h) ** 2)
+        return 0;
+      if (d < 2) return stone(46);
+      const band = fract((h - 4 * (u / w) ** 2) / 4);
+      return stone(100 + 70 * (x / w + 0.3) ** 2 + (band < 0.32 ? 59 : 0));
+    }
+    if (h < 8 - octagon(u, w)) return 0;
+    if (variant === 1) {
+      if (d < 6) return molding(-d, -6, 0, 72);
+      if (h < 3) return molding(h, 0, 3);
+      return stone(fract(x / 14) < 0.09 ? 205 : 130);
+    }
     if (d < 4) return stone(36);
     if (Math.abs(u - w / 2) < 0.65) return stone(216);
     if (u <= w / 2) return stone(105);
     return stone(x < 0 ? 70 : 165);
   });
+  if (variant === 1) {
+    for (const side of [-1, 1]) {
+      front.box(side * (w - 7), top + 9, 6, 6, (x, y) => {
+        if (Math.max(Math.abs(x), Math.abs(y)) > 5) return stone(48);
+        const r = Math.hypot(x, y);
+        if (r < 1.5) return ink(6, 6, 42);
+        return stone(r < 3.5 + Math.cos(6 * Math.atan2(y, x)) ? 65 : 186);
+      });
+    }
+  }
+  if (variant === 3) {
+    for (const x of [-w + 6, -w + 16, w - 11, w - 2]) {
+      const r = x < 0 ? 6 : 5;
+      front.box(x, -3, r, 3, (dx, dy) =>
+        oval(dx, dy, r, 3) ? stone(124 + 13 * dx + 33 * dy) : 0,
+      );
+    }
+  }
 }
 
 function arch(back: Raster, grand: boolean, seed: number) {
@@ -363,7 +493,7 @@ export function bakeStructurePlates(
   const ramps = palette(adornment);
   const back = new Raster(ramps, depthScale),
     front = new Raster(ramps, depthScale);
-  if (type === "fountain") fountain(back, front, layout);
+  if (type === "fountain") fountain(back, front, layout, seed);
   else {
     if (type === "trough" && layout.grand) temple(back);
     if (type === "arch") arch(back, layout.grand, seed);

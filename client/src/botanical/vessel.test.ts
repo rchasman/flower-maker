@@ -6,6 +6,84 @@ import type {
 } from "../spacetime/arrangements.ts";
 import { vesselLayout, bakeVesselPlates } from "./vessel.ts";
 import { ROOT_X, ROOT_Y, type Plate } from "./raster.ts";
+import { generateSoilBed } from "./bed.ts";
+import { PALETTE } from "./inks.ts";
+import { expandInstances, materialAt } from "./placement.ts";
+import { PlateCache } from "./plates.ts";
+import { parsePlantTraits } from "./traits.ts";
+
+test("brook has deep water, shallow ripples, flowering pads and bank sedges", () => {
+  const width = 640;
+  const pixels = generateSoilBed(width, 320);
+  const colors = new Set(pixels);
+  for (const color of colors) expect(PALETTE.includes(color)).toBeTrue();
+  for (const index of [1, 7, 25, 24, 12, 9, 10, 11, 20])
+    expect(colors.has(PALETTE[index]!), `ink ${index}`).toBeTrue();
+  expect(
+    pixels.some(
+      (c, i) =>
+        c === PALETTE[10] &&
+        pixels[i - width] === PALETTE[11] &&
+        pixels[i + width] === PALETTE[25],
+    ),
+  ).toBeTrue();
+  expect(
+    pixels.some(
+      (c, i) => c === PALETTE[20] && pixels[i + width] === PALETTE[10],
+    ),
+  ).toBeTrue();
+  expect(
+    pixels.some(
+      (c, i) =>
+        c === PALETTE[5] &&
+        pixels[i + width] === PALETTE[4] &&
+        pixels[i + 2 * width] === PALETTE[7],
+    ),
+  ).toBeTrue();
+});
+
+test("four fountain cuts keep every planted foot behind the lip at both depths", () => {
+  const adornment = adorned("fountain");
+  const cache = new PlateCache();
+  for (const count of [28, 36, 40]) {
+    const constituents = Array.from({ length: count }, (_, i) =>
+      parsePlantTraits(undefined, i),
+    );
+    for (const scale of [0.8, 1.06]) {
+      const hashes = new Map<number, bigint>();
+      for (const seed of [0, 1, 2, 3, -1, -2, -3]) {
+        // Trait parsing normally coerces seeds to unsigned integers.
+        const traits = { ...parsePlantTraits(undefined, seed), seed };
+        const [back, ...parts] = expandInstances(
+          [
+            {
+              id: "pool",
+              x: 120,
+              y: 200,
+              traits,
+              constituents,
+              adornment,
+              scale,
+            },
+          ],
+          cache,
+        );
+        const front = parts.pop()!;
+        checkMargins(back!.plate, front.plate);
+        const hash = Bun.hash(front.plate.texels, Bun.hash(back!.plate.texels));
+        if (seed < 0) expect(hashes.get(-seed)).toBe(hash);
+        else hashes.set(seed, hash);
+        expect(parts).toHaveLength(count);
+        for (const stem of parts) {
+          const qx = ROOT_X + stem.footX - front.footX;
+          const qy = ROOT_Y + stem.footY - front.footY;
+          expect(materialAt(front.plate, qx, qy)).not.toBe(0);
+        }
+      }
+      expect(new Set(hashes.values()).size).toBe(4);
+    }
+  }
+});
 
 const inherited: AdornmentSpec = {
   container: {
