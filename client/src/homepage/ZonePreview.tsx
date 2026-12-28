@@ -23,6 +23,9 @@ export interface ZonePreviewProps {
 
 // Coalesce resize notifications for a card and render at most one card per frame.
 const queue = new Map<HTMLCanvasElement, () => void>();
+// Card draws are synchronous. Only the finished image survives each draw.
+const previewCache = new PlateCache();
+let previewSourceCanvas: HTMLCanvasElement | undefined;
 let pending: number | undefined;
 function drain() {
   pending = undefined;
@@ -99,12 +102,18 @@ function layout(
         b.y -= y;
       }
   // Compress only the feet if repulsion exceeded the card. Never resample a baked plate.
-  const xs = positions.map(p => p.x),
-    ys = positions.map(p => p.y);
-  const left = Math.min(...xs),
-    top = Math.min(...ys),
-    spanX = Math.max(...xs) - left,
-    spanY = Math.max(...ys) - top;
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (const p of positions) {
+    left = Math.min(left, p.x);
+    top = Math.min(top, p.y);
+    right = Math.max(right, p.x);
+    bottom = Math.max(bottom, p.y);
+  }
+  const spanX = right - left,
+    spanY = bottom - top;
   for (const p of positions) {
     p.x =
       width / 2 +
@@ -117,7 +126,25 @@ function layout(
   return positions;
 }
 
-function draw(canvas: HTMLCanvasElement, data: ZonePreviewProps) {
+function previewBuffers(width: number, height: number) {
+  const image = new ImageData(width, height);
+  return {
+    image,
+    pixels: new Uint32Array(image.data.buffer),
+    visibility: new Uint32Array(width * height),
+    soil: generateSoilBed(width, height, BED_TOP),
+  };
+}
+
+interface PreviewState {
+  buffers?: ReturnType<typeof previewBuffers>;
+}
+
+function draw(
+  canvas: HTMLCanvasElement,
+  data: ZonePreviewProps,
+  state: PreviewState,
+) {
   const cssW = canvas.clientWidth,
     cssH = canvas.clientHeight;
   if (!cssW || !cssH) return;
@@ -131,27 +158,29 @@ function draw(canvas: HTMLCanvasElement, data: ZonePreviewProps) {
   const width = Math.ceil((cssW * dpr) / pixel),
     height = Math.ceil((cssH * dpr) / pixel);
   const view = { width, height };
-  const cache = new PlateCache();
-  const instances = expandInstances(layout(data, width, height), cache);
+  if (
+    state.buffers?.image.width !== width ||
+    state.buffers.image.height !== height
+  )
+    state.buffers = previewBuffers(width, height);
+  const { image, pixels, visibility, soil } = state.buffers;
+  const instances = expandInstances(layout(data, width, height), previewCache);
   // Center the engraving itself, not its nominal 160 x 192 tile. Keep the feet on the soil.
   if (instances.length) {
-    const left = Math.min(
-      ...instances.map(p => p.footX + p.plate.bounds.minX - ROOT_X),
-    );
-    const right = Math.max(
-      ...instances.map(p => p.footX + p.plate.bounds.maxX - ROOT_X),
-    );
-    const top = Math.min(
-      ...instances.map(p => p.footY + p.plate.bounds.minY - ROOT_Y),
-    );
-    const bottom = Math.max(
-      ...instances.map(p => p.footY + p.plate.bounds.maxY - ROOT_Y),
-    );
-    const back = Math.min(
-      ...instances
-        .filter(p => p.part === "single" || p.part === "back")
-        .map(p => p.footY),
-    );
+    let left = Infinity,
+      top = Infinity,
+      right = -Infinity,
+      bottom = -Infinity,
+      back = Infinity;
+    for (const p of instances) {
+      const b = p.plate.bounds;
+      left = Math.min(left, p.footX + b.minX - ROOT_X);
+      right = Math.max(right, p.footX + b.maxX - ROOT_X);
+      top = Math.min(top, p.footY + b.minY - ROOT_Y);
+      bottom = Math.max(bottom, p.footY + b.maxY - ROOT_Y);
+      if (p.part === "single" || p.part === "back")
+        back = Math.min(back, p.footY);
+    }
     const dy = Math.min(
       height - bottom - 6,
       Math.max(height * (BED_TOP + 0.06) - back, (height - bottom - top) / 2),
@@ -161,15 +190,10 @@ function draw(canvas: HTMLCanvasElement, data: ZonePreviewProps) {
       p.footY += Math.round(dy);
     }
   }
-  const image = new ImageData(width, height);
-  composeFrame(
-    new Uint32Array(image.data.buffer),
-    new Uint32Array(width * height),
-    view,
-    generateSoilBed(width, height, BED_TOP),
-    cache.plates,
-    { instances, marks: buildMarks(view, instances) },
-  );
+  composeFrame(pixels, visibility, view, soil, previewCache.plates, {
+    instances,
+    marks: buildMarks(view, instances),
+  });
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
   canvas.width = width * pixel;
@@ -178,9 +202,9 @@ function draw(canvas: HTMLCanvasElement, data: ZonePreviewProps) {
     ctx.putImageData(image, 0, 0);
     return;
   }
-  const source = document.createElement("canvas");
-  source.width = width;
-  source.height = height;
+  const source = (previewSourceCanvas ??= document.createElement("canvas"));
+  if (source.width !== width) source.width = width;
+  if (source.height !== height) source.height = height;
   source.getContext("2d")!.putImageData(image, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
@@ -188,6 +212,7 @@ function draw(canvas: HTMLCanvasElement, data: ZonePreviewProps) {
 
 export function ZonePreview(props: ZonePreviewProps) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const preview = useRef<PreviewState>({});
   useLayoutEffect(() => {
     const canvas = ref.current!;
     let active = true,
@@ -199,7 +224,7 @@ export function ZonePreview(props: ZonePreviewProps) {
       lastWidth = canvas.clientWidth;
       lastHeight = canvas.clientHeight;
       lastDpr = window.devicePixelRatio;
-      draw(canvas, props);
+      draw(canvas, props, preview.current);
     };
     const schedule = () => {
       if (
