@@ -96,6 +96,42 @@ test("every richness threshold and competition for butterfly visits", () => {
   });
 });
 
+test("new visitors arrive in tiers and only luminous gardens get early fireflies", () => {
+  const empty = censusOf([]);
+  const tiers = {
+    ladybug: [2, 7, 15],
+    bumblebee: [4, 10, 18],
+    firefly: [11, 18],
+    snail: [6, 14],
+    beetle: [7, 15],
+    hummingbird: [7, 13, 20],
+    damselfly: [10, 17],
+    heron: [16, 24],
+  };
+  for (const [name, levels] of Object.entries(tiers)) {
+    levels.forEach((richness, i) => {
+      expect(
+        targetPopulations({ ...empty, richness: richness - 1 }),
+      ).toMatchObject({ [name]: i });
+      expect(targetPopulations({ ...empty, richness })).toMatchObject({
+        [name]: i + 1,
+      });
+    });
+  }
+  for (const [richness, count] of [
+    [3, 0],
+    [4, 1],
+    [11, 2],
+    [18, 3],
+  ])
+    expect(
+      targetPopulations({ ...empty, luminous: 1, richness: richness! }).firefly,
+    ).toBe(count!);
+  expect(targetPopulations({ ...empty, richness: 50 })).toEqual(
+    targetPopulations({ ...empty, richness: 24 }),
+  );
+});
+
 const garden = Array.from({ length: 12 }, (_, i) => ({
   ...rose,
   id: `rose${i}`,
@@ -218,17 +254,118 @@ const species: Species[] = [
   "swallow",
   "songbird",
   "kite",
+  "ladybug",
+  "bumblebee",
+  "firefly",
+  "snail",
+  "beetle",
+  "hummingbird",
+  "damselfly",
+  "heron",
 ];
+
+test("ladybugs reach a raised bouquet from the soil before climbing to the stem", () => {
+  const ecology = new GardenEcology();
+  const bouquet = garden.slice(0, 2).map(p => ({
+    ...p,
+    groundX: 160,
+    groundY: 245,
+    footX: 166,
+    footY: 209,
+  }));
+  let reachedBase = false;
+  let climbed = false;
+  for (let i = 0; i < 400; i++) {
+    const bug = ecology
+      .update(bouquet, 320, 320, 0.1, i / 10, false)
+      .find(c => c.species === "ladybug");
+    if (!bug) continue;
+    if (Math.abs(bug.x - 160) < 3 && Math.abs(bug.y - 245) < 6)
+      reachedBase = true;
+    if (Math.abs(bug.x - 166) < 2 && bug.y < 209) {
+      expect(reachedBase).toBeTrue();
+      climbed = true;
+      break;
+    }
+  }
+  expect(climbed).toBeTrue();
+});
+
+test("snails stay rooted to the bed and ignore scatter while gliding", () => {
+  const ecology = new GardenEcology();
+  const frame = (i: number) =>
+    ecology
+      .update(garden, 320, 320, 0.1, i / 10, false)
+      .find(c => c.species === "snail");
+  let snail: Critter | undefined;
+  for (let i = 0; i < 600; i++) snail = frame(i);
+  expect(snail!.y).toBeGreaterThanOrEqual(320 * BED_TOP);
+  ecology.scatter(0, snail!.y, 320, snail!.y, 15);
+  const next = frame(600)!;
+  expect(next.y).toBe(snail!.y);
+  expect(Math.abs(next.x - snail!.x)).toBeGreaterThan(0);
+  expect(Math.abs(next.x - snail!.x)).toBeLessThan(0.5);
+});
+
+test("large luminous gardens admit all species and rotate palette morphs on return", () => {
+  const ecology = new GardenEcology();
+  const installation = Array.from({ length: 24 }, (_, i) => ({
+    ...garden[i % garden.length]!,
+    id: `stem${i}`,
+    ambience: { ...traits.ambience, bioIntensity: 1 },
+  }));
+  const seen = new Map<Species, Set<string>>();
+  for (let i = 0; i < 3600; i++) {
+    const flowers = i % 1200 < 950 ? installation : [];
+    for (const c of ecology.update(flowers, 320, 320, 0.1, i / 10, false)) {
+      if (!Number.isFinite(c.x + c.y + c.pose + (c.shadowY ?? 0)))
+        throw new Error(c.species);
+      if (c.x < 0 || c.x >= 320) continue;
+      const variants = seen.get(c.species) ?? new Set<string>();
+      variants.add(c.inks.join(","));
+      seen.set(c.species, variants);
+    }
+  }
+  expect([...seen.keys()].sort()).toEqual([...species].sort());
+  for (const [name, count] of Object.entries({
+    butterfly: 4,
+    moth: 3,
+    songbird: 3,
+    dragonfly: 3,
+    frog: 2,
+    ladybug: 2,
+    beetle: 3,
+    hummingbird: 3,
+    damselfly: 2,
+    snail: 2,
+    firefly: 2,
+    heron: 2,
+  })) {
+    const visitor = species.find(s => s === name)!;
+    expect(seen.get(visitor)?.size, name).toBe(count);
+  }
+});
 const critters: Critter[] = species.map((s, i) => ({
   species: s,
-  x: 20 + 34 * i,
-  y: 50,
+  x: 20 + 34 * (i % 8),
+  y: 50 + 40 * Math.floor(i / 8),
   dir: i % 2 ? 1 : -1,
   pose: i % 2,
   inks: [PALETTE[12]!, PALETTE[13]!, PALETTE[14]!],
-  behind: i > 4,
+  behind: i % 8 > 4,
   shadowY: 160,
 }));
+test("a gliding heron casts a nine-pixel-radius shadow", () => {
+  const xs: number[] = [];
+  appendCritterShadows(
+    x => xs.push(x),
+    [{ ...critters[0]!, species: "heron", x: 101, shadowY: 160 }],
+    () => false,
+    view.height,
+  );
+  expect([Math.min(...xs), Math.max(...xs)]).toEqual([92, 110]);
+});
+
 test("bird shadow avoids the selected ring and stays on soil", () => {
   const options = { selectedId: rose.id, shakeX: 2, shakeY: -1 };
   const baseline = unpackMarks(buildMarks(view, plants, options));
@@ -267,7 +404,11 @@ test("all sprites, shadows and both debris layers match Blood word for word unde
   expect(getKernels().marks).toBeDefined();
   const debris = shed();
   debris.push({ ...debris[0]!, bornAt: 0, landY: 41 });
-  for (const c of critters)
+  const poses = critters.flatMap(c => [
+    c,
+    { ...c, y: c.y + 16, pose: 1 - c.pose, behind: !c.behind, shadowY: 180 },
+  ]);
+  for (const c of poses)
     expect(
       buildMarks(view, [], { critters: [{ ...c, shadowY: undefined }] }).count,
       c.species,
@@ -282,7 +423,7 @@ test("all sprites, shadows and both debris layers match Blood word for word unde
     });
     const options = {
       light,
-      critters,
+      critters: poses,
       debris,
       time: 1,
       shakeX: -2.7,

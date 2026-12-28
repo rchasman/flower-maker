@@ -12,7 +12,15 @@ export type Species =
   | "swallow"
   | "frog"
   | "dragonfly"
-  | "kite";
+  | "kite"
+  | "ladybug"
+  | "bumblebee"
+  | "firefly"
+  | "snail"
+  | "beetle"
+  | "hummingbird"
+  | "damselfly"
+  | "heron";
 export interface Critter {
   species: Species;
   x: number;
@@ -84,20 +92,88 @@ export function targetPopulations(c: Census): Record<Species, number> {
     frog: count(8, 11),
     dragonfly: count(9, 12),
     kite: count(12),
+    ladybug: count(2, 7, 15),
+    bumblebee: count(4, 10, 18),
+    firefly: count(11, 18) + Number(c.luminous > 0 && c.richness >= 4),
+    snail: count(6, 14),
+    beetle: count(7, 15),
+    hummingbird: count(7, 13, 20),
+    damselfly: count(10, 17),
+    heron: count(16, 24),
   };
 }
 
-const colors: Record<Species, readonly number[]> = {
-  bee: [14, 19, 12],
-  butterfly: [17, 13, 19],
-  moth: [12, 5, 15],
-  songbird: [12, 14, 19],
-  swallow: [24, 12, 7],
-  frog: [9, 10, 13],
-  dragonfly: [24, 8, 25],
-  kite: [14, 12, 15],
+// Offset morphs by rank, then cycle on return even for single-slot species.
+type Morph = readonly [number, number, number];
+const colors: Record<Species, readonly Morph[]> = {
+  bee: [[14, 19, 12]],
+  butterfly: [
+    [17, 13, 19],
+    [25, 24, 27],
+    [13, 12, 15],
+    [26, 16, 23],
+  ],
+  moth: [
+    [12, 5, 15],
+    [8, 10, 12],
+    [14, 22, 20],
+  ],
+  songbird: [
+    [12, 14, 19],
+    [25, 24, 15],
+    [4, 17, 12],
+  ],
+  swallow: [[24, 12, 7]],
+  frog: [
+    [9, 10, 13],
+    [14, 15, 12],
+  ],
+  dragonfly: [
+    [24, 25, 7],
+    [8, 10, 11],
+    [20, 18, 19],
+  ],
+  kite: [[14, 12, 15]],
+  ladybug: [
+    [17, 1, 12],
+    [14, 2, 13],
+  ],
+  bumblebee: [[14, 2, 12]],
+  firefly: [
+    [14, 4, 13],
+    [9, 7, 8],
+  ],
+  snail: [
+    [15, 19, 13],
+    [10, 11, 8],
+  ],
+  beetle: [
+    [10, 7, 8],
+    [26, 27, 24],
+    [15, 19, 16],
+  ],
+  hummingbird: [
+    [10, 18, 8],
+    [26, 29, 24],
+    [15, 17, 13],
+  ],
+  damselfly: [
+    [8, 25, 7],
+    [24, 30, 27],
+  ],
+  heron: [
+    [12, 5, 14],
+    [24, 7, 12],
+  ],
 };
-function sprite(species: Species, x: number, y: number, dir: -1 | 1): Critter {
+function sprite(
+  species: Species,
+  x: number,
+  y: number,
+  dir: -1 | 1,
+  morph = 0,
+): Critter {
+  const variants = colors[species];
   return {
     species,
     x,
@@ -105,10 +181,17 @@ function sprite(species: Species, x: number, y: number, dir: -1 | 1): Critter {
     dir,
     pose: 0,
     behind: false,
-    inks: colors[species].map(i => PALETTE[i]!),
+    inks: variants[morph % variants.length]!.map(i => PALETTE[i]!),
   };
 }
-type State = "arriving" | "resting" | "travelling" | "leaving" | "crossing";
+type State =
+  | "climbing"
+  | "descending"
+  | "arriving"
+  | "resting"
+  | "travelling"
+  | "leaving"
+  | "crossing";
 interface Agent extends Critter {
   state: State;
   elapsed: number;
@@ -123,13 +206,80 @@ interface Agent extends Critter {
 interface Slot {
   species: Species;
   rank: number;
+  morph: number;
   wanted: boolean;
   since: number;
   next: number;
   agent?: Agent;
 }
-function bird(s: Species) {
-  return s === "songbird" || s === "swallow" || s === "kite";
+function crossingBird(s: Species) {
+  return s === "songbird" || s === "swallow" || s === "kite" || s === "heron";
+}
+function crawler(s: Species) {
+  return s === "snail" || s === "beetle" || s === "ladybug";
+}
+const poseRate: Partial<Record<Species, number>> = {
+  hummingbird: 26,
+  heron: 1.3,
+  snail: 1,
+  beetle: 6,
+  ladybug: 5,
+  firefly: 1.6,
+  bumblebee: 8,
+  damselfly: 14,
+};
+function visitPoint(a: Agent, p: Instance, phase: number) {
+  if (a.species === "ladybug") {
+    if (a.state === "climbing" || a.state === "resting") {
+      return {
+        x: p.footX,
+        y: p.footY - 5 - 2 * Math.sin(phase * 2),
+        speed: 12,
+        animated: true,
+      };
+    }
+    // Bouquet mouths are raised. Approach and depart via the vessel base.
+    const gap = Math.abs(a.x - p.groundX);
+    const hop =
+      a.state === "descending" ? 0 : 4 * Math.sin(Math.PI * clamp(gap / 10));
+    return { x: p.groundX, y: p.groundY - hop, speed: 12, animated: true };
+  }
+  if (a.species === "damselfly") {
+    return {
+      x: p.groundX + 12 * Math.sin(phase * 1.6),
+      y: p.groundY - 9 + 3 * Math.cos(phase * 2),
+      speed: 40,
+      animated: true,
+    };
+  }
+  const { x, y } = crownOf(p);
+  switch (a.species) {
+    case "hummingbird":
+      // Face the bloom, even when backing away to keep the bill clear.
+      a.dir = x < a.x ? -1 : 1;
+      return {
+        x: x - a.dir * 6,
+        y: y + Math.sin(phase * 5),
+        speed: 116,
+        animated: true,
+      };
+    case "bumblebee":
+      return {
+        x,
+        y: y + 2.5 * Math.sin(phase * 3) - 2,
+        speed: 29,
+        animated: true,
+      };
+    case "firefly":
+      return {
+        x: x + 10 * Math.sin(phase),
+        y: y + 5 * Math.cos(phase * 1.4) - 6,
+        speed: 17,
+        animated: true,
+      };
+    default:
+      return { x, y, speed: 48, animated: false };
+  }
 }
 function slots() {
   const result: Slot[] = [];
@@ -142,13 +292,30 @@ function slots() {
     "songbird",
     "swallow",
     "kite",
+    "ladybug",
+    "bumblebee",
+    "firefly",
+    "snail",
+    "beetle",
+    "hummingbird",
+    "damselfly",
+    "heron",
   ];
-  const maximum = targetPopulations({ ...censusOf([]), richness: 12 });
-  maximum.moth = 1;
+  // Luminous flowers unlock fireflies and moths but compete with butterflies.
+  const full = { ...censusOf([]), richness: 24 };
+  const maximum = targetPopulations({ ...full, luminous: 1 });
+  maximum.butterfly = targetPopulations(full).butterfly;
   for (let rank = 1; rank <= 4; rank++)
     for (const species of order) {
       if (rank <= maximum[species])
-        result.push({ species, rank, wanted: false, since: 0, next: 0 });
+        result.push({
+          species,
+          rank,
+          morph: rank - 1,
+          wanted: false,
+          since: 0,
+          next: 0,
+        });
     }
   return result;
 }
@@ -197,7 +364,13 @@ export class GardenEcology {
     const dx = x1 - x0,
       dy = y1 - y0;
     for (const { agent: a } of this.slots) {
-      if (!a || a.species === "frog" || a.state === "leaving") continue;
+      if (
+        !a ||
+        a.species === "frog" ||
+        crawler(a.species) ||
+        a.state === "leaving"
+      )
+        continue;
       const t = clamp(
         ((a.x - x0) * dx + (a.y - y0) * dy) / Math.max(1, dx * dx + dy * dy),
       );
@@ -223,18 +396,19 @@ export class GardenEcology {
       if (slot.wanted === wanted) continue;
       slot.wanted = wanted;
       slot.since = time;
-      if (wanted && bird(slot.species))
+      if (wanted && crossingBird(slot.species))
         slot.next = Math.max(slot.next, time + 3 + this.random() * 15);
     }
   }
-  private enter(species: Species): Agent {
+  private enter(slot: Slot): Agent {
+    const { species } = slot;
     const dir = this.random() < 0.5 ? 1 : -1;
     const x = dir === 1 ? -10 : this.width + 10;
     let y = this.height * (0.12 + this.random() * 0.18);
-    if (species === "frog")
+    if (species === "frog" || crawler(species) || species === "damselfly")
       y = (this.height - 1) * (0.56 + this.random() * 0.4);
     const a: Agent = {
-      ...sprite(species, x, y, dir),
+      ...sprite(species, x, y, dir, slot.morph++),
       state: "arriving",
       elapsed: 0,
       duration: 0,
@@ -244,7 +418,7 @@ export class GardenEcology {
       originY: y,
       distance: 0,
     };
-    if (bird(species)) {
+    if (crossingBird(species)) {
       a.state = "crossing";
       a.behind = species !== "swallow" || this.random() > 0.2;
       a.shadowY = Math.max(
@@ -253,6 +427,7 @@ export class GardenEcology {
       );
       a.duration = (this.width + 20) / (species === "swallow" ? 95 : 56);
       if (species === "kite") a.duration = 25 + 15 * this.random();
+      if (species === "heron") a.duration = 35 + 15 * this.random();
     }
     return a;
   }
@@ -286,15 +461,33 @@ export class GardenEcology {
       }
     }
   }
+  private patrol(a: Agent, dt: number) {
+    const snail = a.species === "snail";
+    if (a.state !== "leaving") {
+      if (a.x < 3) a.dir = 1;
+      else if (a.x > this.width - 4) a.dir = -1;
+    }
+    let speed = 14 + 6 * Math.sin(a.elapsed * 3);
+    if (snail) speed = a.state === "leaving" ? 7 : 3;
+    else a.y = a.originY + 3 * Math.sin(a.elapsed * 1.4);
+    a.x += dt * a.dir * speed;
+  }
   private fly(a: Agent, plants: readonly Instance[], dt: number, time: number) {
     if (!plants.length) {
       a.state = "travelling";
-      a.y -= dt * 6;
+      if (a.species !== "ladybug") a.y -= dt * 6;
       return;
     }
     let p = plants.find(
       item => item.id === a.target?.id && item.seed === a.target.seed,
     );
+    if (
+      p &&
+      a.species === "ladybug" &&
+      a.state === "resting" &&
+      a.elapsed >= a.duration
+    )
+      a.state = "descending";
     if (!p || (a.state === "resting" && a.elapsed >= a.duration)) {
       const previous = p;
       p = plants[Math.floor(this.random() * plants.length)]!;
@@ -304,10 +497,16 @@ export class GardenEcology {
       if (a.state !== "arriving") a.state = "travelling";
       a.elapsed = 0;
     }
-    const point = crownOf(p);
+    const phase = time + a.originY;
+    const point = visitPoint(a, p, phase);
     if (!Number.isFinite(point.x + point.y)) return;
     // With just one crown, loop above it between visits instead of sticking to it.
-    if (plants.length === 1 && a.state === "travelling" && a.elapsed < 1.5) {
+    if (
+      !point.animated &&
+      plants.length === 1 &&
+      a.state === "travelling" &&
+      a.elapsed < 1.5
+    ) {
       point.x += a.dir * 10 * Math.sin((a.elapsed * tau) / 1.5);
       point.y -= 12 * Math.sin((Math.PI * a.elapsed) / 1.5);
     }
@@ -321,6 +520,13 @@ export class GardenEcology {
       distance < 2 &&
       Math.abs(a.vy) < 2
     ) {
+      if (a.species === "ladybug" && a.state !== "climbing") {
+        if (a.state === "descending") {
+          a.state = "travelling";
+          delete a.target;
+        } else a.state = "climbing";
+        return;
+      }
       a.state = "resting";
       a.duration = 2 + this.random() * 4;
       a.elapsed = 0;
@@ -328,16 +534,20 @@ export class GardenEcology {
     if (a.state === "resting") {
       a.x += dx;
       a.y += dy;
-      a.pose = 0;
+      if (!point.animated) a.pose = 0;
       return;
     }
-    const step = Math.min(1, (dt * 48) / Math.max(1, distance));
-    if (Math.abs(dx) > 1 && (plants.length > 1 || a.elapsed >= 1.5))
+    const step = Math.min(1, (dt * point.speed) / Math.max(1, distance));
+    if (
+      a.species !== "hummingbird" &&
+      Math.abs(dx) > 1 &&
+      (plants.length > 1 || a.elapsed >= 1.5)
+    )
       a.dir = dx < 0 ? -1 : 1;
     a.x += step * dx;
-    a.y +=
-      step * dy +
-      dt * 12 * Math.sin(time * 6 + a.originX) * clamp(distance / 16);
+    a.y += step * dy;
+    if (!point.animated)
+      a.y += dt * 12 * Math.sin(time * 6 + a.originX) * clamp(distance / 16);
   }
   private move(
     a: Agent,
@@ -350,11 +560,17 @@ export class GardenEcology {
       this.hop(a, plants);
       return;
     }
-    a.pose = Math.floor(time * 10 + a.originX) & 1;
+    a.pose = Math.floor(time * (poseRate[a.species] ?? 10) + a.originY) & 1;
+    if (a.species === "snail" || a.species === "beetle") {
+      this.patrol(a, dt);
+      return;
+    }
     if (a.state === "crossing") {
       a.x += (dt * a.dir * (this.width + 20)) / a.duration;
-      a.y += dt * 8 * Math.cos(a.elapsed * 2);
-    } else if (a.state === "leaving") a.x += dt * a.dir * 60;
+      if (a.species === "heron") a.y += dt * 3 * Math.cos(a.elapsed * 0.6);
+      else a.y += dt * 8 * Math.cos(a.elapsed * 2);
+    } else if (a.state === "leaving")
+      a.x += dt * a.dir * (a.species === "ladybug" ? 12 : 60);
     else this.fly(a, plants, dt, time);
     a.x += dt * a.vx;
     a.y += dt * a.vy;
@@ -410,11 +626,11 @@ export class GardenEcology {
       let a = slot.agent;
       if (!a) {
         if (!wanted || time < slot.next || !plants.length) continue;
-        if (!bird(species)) {
+        if (!crossingBird(species)) {
           if (time < since + 2 || time < this.admitAt) continue;
           this.admitAt = time + 1.5 + 2.5 * this.random();
         }
-        a = this.enter(species);
+        a = this.enter(slot);
         slot.agent = a;
       } else {
         if (
@@ -432,10 +648,10 @@ export class GardenEcology {
           (a.dir === 1 ? a.x > this.width + 8 : a.x < -8)
         ) {
           delete slot.agent;
-          if (bird(species))
+          if (crossingBird(species))
             slot.next =
               time +
-              (species === "kite"
+              (species === "kite" || species === "heron"
                 ? 60 + 90 * this.random()
                 : 8 + 17 * this.random());
           continue;
