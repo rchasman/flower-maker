@@ -89,7 +89,7 @@ interface Pose {
   }[];
 }
 interface Samples {
-  last?: Instance;
+  last?: { footX: number; footY: number; growth: number; bend: number };
   R: number;
   poses: Pose[];
   grid?: HeatGrid;
@@ -199,17 +199,20 @@ export function stipple(put: Plot, f: Field, spec: FieldSpec, strength = 1) {
   // existing sparse candidate cache avoids scanning thousands of empty pixels.
   if (put.stipple) {
     const last = cache.last;
-    cache.last = p;
-    if (
-      !last ||
+    if (!last) cache.last = { footX, footY, growth, bend };
+    else if (
       last.footX !== footX ||
       last.footY !== footY ||
       last.growth !== growth ||
-      last.bend !== bend ||
-      kind === "Storm" ||
-      kind === "Aurora" ||
-      kind === "Mist"
-    )
+      last.bend !== bend
+    ) {
+      last.footX = footX;
+      last.footY = footY;
+      last.growth = growth;
+      last.bend = bend;
+      return put.stipple(f, strength);
+    }
+    if (!last || kind === "Storm" || kind === "Aurora" || kind === "Mist")
       return put.stipple(f, strength);
   }
   // Two copies of the same seed can share heat without evicting each other's grain.
@@ -618,8 +621,10 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
     rowBuffer = mem.buffer();
   const gridBuffer = mem.buffer();
   gridBuffer(188 * 204 * 16);
-  const resident = mem.resident<Uint16Array>(DIST_SIZE * 2, (ptr, dist) =>
-    mem.u16(ptr, DIST_SIZE).set(dist),
+  const resident = mem.resident<Uint16Array>(
+    DIST_SIZE * 2,
+    (ptr, dist) => mem.u16(ptr, DIST_SIZE).set(dist),
+    128,
   );
   function heatGridNative(
     f: Field,

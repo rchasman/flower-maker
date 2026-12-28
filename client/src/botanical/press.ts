@@ -20,6 +20,7 @@ export interface PressFrame {
 export interface Press {
   readonly kind: "webgpu" | "canvas";
   readonly canvas: HTMLCanvasElement;
+  readonly maxPlates?: number;
   resize(view: PressView, ground: Uint32Array): void;
   upload(tile: number, plate: Plate): void;
   draw(frame: PressFrame): void;

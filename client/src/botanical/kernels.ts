@@ -12,7 +12,6 @@ import {
   FACE_TABLE,
   patterns,
   engravedPlate,
-  composeReference,
 } from "./canvasPress.ts";
 import { createBloodMarks } from "./marks.ts";
 import {
@@ -195,16 +194,14 @@ function createBloodCompose({
       mem.u32(ptr, size).set(plate.words);
       mem.u32(ptr + size * 4, size).set(plate.fields);
     },
+    256,
   );
   let storage = new Int32Array(0);
   return (out, visibility, view, ground, plates, frame) => {
     const { width, height } = view,
       n = width * height;
-    const { words, cursor, overflow } = packDrawList(frame, storage);
+    const { words, cursor } = packDrawList(frame, storage, undefined, true);
     storage = words;
-    // The GPU atlas has no tile for evicted instances. Keep their original plates.
-    if (overflow)
-      return composeReference(out, visibility, view, ground, plates, frame);
     const bed = groundBuffer(n * 4),
       pixels = pixelBuffer(n * 4),
       vis = visibilityBuffer(n * 4),
