@@ -5,8 +5,15 @@ import type {
   StemTier,
 } from "../spacetime/arrangements.ts";
 import type { StructureLayout } from "./structures.ts";
-import type { PlantTraits } from "./traits.ts";
-import { ROOT_X, ROOT_Y, TILE_W, TILE_H, type Plate } from "./bake.ts";
+import { traitsCacheKey, type PlantTraits } from "./traits.ts";
+import {
+  bakePlant,
+  ROOT_X,
+  ROOT_Y,
+  TILE_W,
+  TILE_H,
+  type Plate,
+} from "./bake.ts";
 import type { PlateCache, SlottedPlate } from "./plates.ts";
 import { bakeVesselPlates, vesselLayout } from "./vessel.ts";
 import { swayOffset } from "./wind.ts";
@@ -109,10 +116,27 @@ export interface PreparedPlacement {
   baseHalf: number;
 }
 
+// A reused stem must stay hot in the LRU until its replacement is ready.
+// Remember the original key without retaining plates after eviction.
+const stemKeys = new WeakMap<Plate, string>();
+
 export function preparePlacement(
   item: Placement,
   cache: PlateCache,
 ): PreparedPlacement {
+  return preparePlacementProgressive(item, cache, { remaining: Infinity })
+    .prepared;
+}
+
+// Stems without a resident fallback bake immediately to prevent pop-in.
+// If cache.capacity < constituents.length, handle overflow without fallbacks.
+export function preparePlacementProgressive(
+  item: Placement,
+  cache: PlateCache,
+  budget: { remaining: number },
+  fallbackBySeed?: ReadonlyMap<number, SlottedPlate>,
+): { prepared: PreparedPlacement; complete: boolean } {
+  let complete = true;
   const instances: Instance[] = [];
   const amplitudes = [1],
     offsetsX = [0],
@@ -152,12 +176,15 @@ export function preparePlacement(
       ambience: traits.ambience,
     });
     return {
-      instances,
-      amplitudes,
-      offsetsX,
-      offsetsY,
-      scale,
-      baseHalf: 0,
+      prepared: {
+        instances,
+        amplitudes,
+        offsetsX,
+        offsetsY,
+        scale,
+        baseHalf: 0,
+      },
+      complete,
     };
   }
   const edits = traits.ambience;
@@ -183,7 +210,15 @@ export function preparePlacement(
   instances.push({ ...back, ...bouquet, bend: 0, part: "back" });
   const slots = stemSlots(count, item.composition);
   if (structure || item.composition) slots.sort(drawOrder);
-  for (const slot of slots) {
+  // Newly added stems need their plates now, even if they draw last.
+  const work = slots.map((slot, index) => {
+    const prior = fallbackBySeed?.get(constituents[slot.index]!.seed);
+    const fallback = prior && cache.isResident(prior) ? prior : undefined;
+    return { slot, drawIndex: index + 1, fallback };
+  });
+  if (fallbackBySeed)
+    work.sort((a, b) => Number(!!a.fallback) - Number(!!b.fallback));
+  for (const { slot, drawIndex, fallback } of work) {
     const { index: i, tier, x } = slot;
     const plant = constituents[i]!;
     let { height, lean } = slot;
@@ -223,36 +258,48 @@ export function preparePlacement(
           }
         : plant.ambience;
     const amplitude = 0.94 + 0.12 * ((plant.seed & 255) / 255);
-    amplitudes.push(amplitude);
-    offsetsX.push(dx);
-    offsetsY.push(y);
-    instances.push({
+    amplitudes[drawIndex] = amplitude;
+    offsetsX[drawIndex] = dx;
+    offsetsY[drawIndex] = y;
+    const effective =
+      ambience === plant.ambience ? plant : { ...plant, ambience };
+    const stemScale = scale * height;
+    const key = traitsCacheKey(effective, stemScale, lean, true);
+    let slotted: SlottedPlate;
+    if (budget.remaining <= 0 && fallback && cache.isResident(fallback)) {
+      const priorKey = stemKeys.get(fallback.plate);
+      slotted = priorKey ? cache.get(priorKey, () => fallback.plate) : fallback;
+      if (priorKey !== key) complete = false;
+    } else {
+      slotted = cache.get(key, () => {
+        budget.remaining--;
+        return bakePlant(effective, {
+          scale: stemScale,
+          fanLean: lean,
+          suppressBasal: true,
+        });
+      });
+      stemKeys.set(slotted.plate, key);
+    }
+    instances[drawIndex] = {
       ...bouquet,
-      ...cache.plant(
-        ambience === plant.ambience ? plant : { ...plant, ambience },
-        scale * height,
-        lean,
-        true,
-      ),
+      tile: slotted.tile,
+      plate: slotted.plate,
       seed: plant.seed,
       footX: footX + roundFoot(dx * scale * growth),
       footY: footY + roundFoot(y * scale * growth),
       bend: amplitude,
       part: tier === "front" ? "front" : "rear",
       ambience,
-    });
+    };
   }
   instances.push({ ...front, ...bouquet, bend: 0, part: "vessel" });
   amplitudes.push(0);
   offsetsX.push(0);
   offsetsY.push(0);
   return {
-    instances,
-    amplitudes,
-    offsetsX,
-    offsetsY,
-    scale,
-    baseHalf,
+    prepared: { instances, amplitudes, offsetsX, offsetsY, scale, baseHalf },
+    complete,
   };
 }
 
