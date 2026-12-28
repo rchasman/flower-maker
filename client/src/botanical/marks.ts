@@ -17,6 +17,8 @@ import { appendAuraMarks } from "./auras.ts";
 import { NOISE, grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
 import type { GpuAuraJob, PressView } from "./press.ts";
+import { MARK_GROUND, MARK_YIELD_AURA } from "./pressConstants.ts";
+
 export interface Plot {
   (x: number, y: number, color: number, groundOnly?: boolean): void;
   gpuAura?: (f: Field, strength: number) => void;
@@ -32,8 +34,8 @@ export function unpackMarks({ count, words }: PackedMarks) {
   return Array.from({ length: count }, (_, i) => {
     const key = words[i * 2]!;
     return {
-      index: key & 0x3fffffff,
-      groundOnly: !!(key & 0x80000000),
+      index: key & ~(MARK_GROUND | MARK_YIELD_AURA),
+      groundOnly: (key & MARK_GROUND) !== 0,
       color: words[i * 2 + 1]!,
     };
   });
@@ -298,7 +300,7 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
       // Gusts only append to empty slots. Reuse the transient lighting bit
       // after Blood has finished lighting to yield to earlier GPU layers.
       for (let i = gustStart; i < packed.count; i++)
-        packed.words[2 * i]! |= 0x40000000;
+        packed.words[2 * i]! |= MARK_YIELD_AURA;
       return packed;
     } catch (err) {
       mem.u32(slots, n).fill(0);
