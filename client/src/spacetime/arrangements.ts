@@ -374,44 +374,74 @@ type OverrideRow = {
 /** One flower of an arrangement and the seed it is drawn with. */
 export type ArrangementFlower = { spec: string; sid: number };
 
+const seeds = new Map<string, number>();
+
 /** FNV-1a: a flower keeps its seed, and so its look, whatever slot it moves to. */
 function specSeed(spec: string): number {
-  return Array.from({ length: spec.length }, (_, i) =>
-    spec.charCodeAt(i),
-  ).reduce((hash, code) => Math.imul(hash ^ code, 16777619) >>> 0, 2166136261);
+  const cached = seeds.get(spec);
+  if (cached !== undefined) return cached;
+  let hash = 2166136261;
+  for (let i = 0; i < spec.length; i++) {
+    hash = Math.imul(hash ^ spec.charCodeAt(i), 16777619) >>> 0;
+  }
+  if (seeds.size >= 1024) seeds.delete(seeds.keys().next().value!);
+  seeds.set(spec, hash);
+  return hash;
+}
+
+// Both React's grouped arrays and the bridge's live row maps expose values().
+type OverrideRows = { values(): Iterable<OverrideRow> };
+
+export function isConstituent(row: Pick<OverrideRow, "partPath">): boolean {
+  return /^constituent:\d+$/.test(row.partPath);
+}
+
+function countConstituents(rows: OverrideRows): number {
+  let count = 0;
+  for (const row of rows.values()) if (isConstituent(row)) count++;
+  return count;
+}
+
+export function constituentsFrom(overrides: OverrideRows) {
+  const slots: { index: number; spec: string }[] = [];
+  for (const row of overrides.values()) {
+    if (isConstituent(row)) {
+      slots.push({
+        index: Number(row.partPath.slice("constituent:".length)),
+        spec: row.overrideJson,
+      });
+    }
+  }
+  return slots.sort((a, b) => a.index - b.index);
 }
 
 /** An arrangement's flowers from its session's overrides, in slot order; empty for a single flower. */
 export function arrangementFlowers(
-  overrides: readonly OverrideRow[],
+  overrides: OverrideRows,
 ): ArrangementFlower[] {
-  return overrides
-    .flatMap(o => {
-      const slot = o.partPath.match(/^constituent:(\d+)$/)?.[1];
-      return slot === undefined
-        ? []
-        : [{ slot: Number(slot), spec: o.overrideJson }];
-    })
-    .toSorted((a, b) => a.slot - b.slot)
-    .map(({ spec }) => ({ spec, sid: specSeed(spec) }));
+  return constituentsFrom(overrides).map(({ spec }) => ({
+    spec,
+    sid: specSeed(spec),
+  }));
 }
 
 /** The AI's name, container and hints for an arrangement, once they have arrived. */
-function arrangementMeta(
-  overrides: readonly OverrideRow[],
-): ArrangementMeta | null {
-  const row = overrides.find(o => o.partPath === "arrangement");
-  return row ? (parseArrangementMeta(row.overrideJson) ?? null) : null;
+function arrangementMeta(overrides: OverrideRows): ArrangementMeta | null {
+  for (const row of overrides.values()) {
+    if (row.partPath === "arrangement")
+      return parseArrangementMeta(row.overrideJson) ?? null;
+  }
+  return null;
 }
 
 /** The two sessions an arrangement was merged from, or null for one that was not. */
-function mergedFrom(
-  overrides: readonly OverrideRow[],
-): [string, string] | null {
-  const parents = overrides
-    .find(o => o.partPath.startsWith("constituent:"))
-    ?.forkedFrom.match(/^merge:(\d+)\+(\d+)$/);
-  return parents ? [parents[1]!, parents[2]!] : null;
+function mergedFrom(overrides: OverrideRows): [string, string] | null {
+  for (const row of overrides.values()) {
+    if (!row.partPath.startsWith("constituent:")) continue;
+    const parents = row.forkedFrom?.match(/^merge:(\d+)\+(\d+)$/);
+    return parents ? [parents[1]!, parents[2]!] : null;
+  }
+  return null;
 }
 
 /**
@@ -421,35 +451,46 @@ function mergedFrom(
  */
 export function inheritedMeta(
   sessionId: string,
-  bySession: ReadonlyMap<string, readonly OverrideRow[]>,
+  bySession: ReadonlyMap<string, OverrideRows>,
 ): ArrangementMeta | null {
-  const rows = bySession.get(sessionId) ?? [];
-  const own = arrangementMeta(rows);
-  if (own) return own;
-  const parents = mergedFrom(rows);
-  if (!parents) return null;
-  const size = (sid: string) =>
-    Math.max(1, arrangementFlowers(bySession.get(sid) ?? []).length);
-  const [larger, smaller] =
-    size(parents[0]) >= size(parents[1]) ? parents : [parents[1], parents[0]];
-  const inherited =
-    inheritedMeta(larger, bySession) ?? inheritedMeta(smaller, bySession);
-  if (!inherited?.composition?.placements) return inherited;
-  // Parent placement indices belong to the parent's stem list, not the merged one.
-  const { placements: _stale, ...rest } = inherited.composition;
-  return { ...inherited, composition: rest };
+  const memo = new Map<string, ArrangementMeta | null>();
+  function lookup(id: string): ArrangementMeta | null {
+    const cached = memo.get(id);
+    if (cached !== undefined) return cached;
+    memo.set(id, null);
+    const result = resolve(id);
+    memo.set(id, result);
+    return result;
+  }
+  function resolve(id: string): ArrangementMeta | null {
+    const rows = bySession.get(id) ?? [];
+    const own = arrangementMeta(rows);
+    if (own) return own;
+    const parents = mergedFrom(rows);
+    if (!parents) return null;
+    const size = (sid: string) =>
+      Math.max(1, countConstituents(bySession.get(sid) ?? []));
+    const [larger, smaller] =
+      size(parents[0]) >= size(parents[1]) ? parents : [parents[1], parents[0]];
+    const inherited = lookup(larger) ?? lookup(smaller);
+    if (!inherited?.composition?.placements) return inherited;
+    // Parent placement indices belong to the parent's stem list, not the merged one.
+    const { placements: _stale, ...rest } = inherited.composition;
+    return { ...inherited, composition: rest };
+  }
+  return lookup(sessionId);
 }
 
 /** Overrides grouped by session id. */
 export function overridesBySession<
   T extends OverrideRow & { sessionId: bigint },
->(overrides: readonly T[]): Map<string, T[]> {
-  return overrides.reduce(
-    (acc, o) =>
-      acc.set(String(o.sessionId), [
-        ...(acc.get(String(o.sessionId)) ?? []),
-        o,
-      ]),
-    new Map<string, T[]>(),
-  );
+>(overrides: Iterable<T>): Map<string, T[]> {
+  const bySession = new Map<string, T[]>();
+  for (const row of overrides) {
+    const id = String(row.sessionId);
+    const rows = bySession.get(id);
+    if (rows) rows.push(row);
+    else bySession.set(id, [row]);
+  }
+  return bySession;
 }

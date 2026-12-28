@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import * as utils from "../lib/utils.ts";
 import { Children, isValidElement, type ReactNode } from "react";
 import { ConstituentList, groupConstituents } from "./ConstituentList.tsx";
 
@@ -18,6 +19,25 @@ const mixed = [
 ];
 
 describe("groupConstituents", () => {
+  it("parses repeated YAML once but keeps fallback names local to their slots", () => {
+    const spec = "petals: { layers: [{ shape: star }] }";
+    const parse = spyOn(utils, "parseSpec");
+    try {
+      groupConstituents([{ index: 0, spec }]);
+      const groups = groupConstituents([
+        { index: 2, spec },
+        { index: 8, spec },
+      ]);
+      expect(groups.map(g => [g.name, g.shape])).toEqual([
+        ["Flower 3", "star"],
+        ["Flower 9", "star"],
+      ]);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("keeps first-seen order and counts only matching names and shapes", () => {
     const groups = groupConstituents(mixed);
     expect(

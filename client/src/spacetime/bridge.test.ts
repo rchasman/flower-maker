@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import type { FlowerSession } from "./types.ts";
+import type { FlowerSession, FlowerPartOverride } from "./types.ts";
+import type { CanvasEvents } from "./bridge.ts";
 import { Identity, Timestamp } from "spacetimedb";
 import { bouquet } from "../canvas/garden.ts";
 import type { AdornmentSpec } from "./arrangements.ts";
@@ -93,6 +94,22 @@ test("a merge sends the parent arch and all installation options even beyond 40 
   }
 });
 
+test("a merge reuses both parents' parsed stems, including on a metadata refresh", () => {
+  const stems = Array.from({ length: 100 }, (_, sid) => ({
+    sid,
+    spec: `name: Installation stem ${sid}`,
+  }));
+  const left = bouquet(stems.slice(0, 50))!;
+  const right = bouquet(stems.slice(50))!;
+  const merged = bouquet(stems)!;
+  const named = bouquet(stems, { name: "Garden" }, merged.constituents)!;
+  const parents = [...left.constituents, ...right.constituents];
+  for (const [index, stem] of parents.entries()) {
+    expect(merged.constituents[index]).toBe(stem);
+    expect(named.constituents[index]).toBe(stem);
+  }
+});
+
 test("a bouquet preserves the florist's chosen arch", () => {
   const flowers = Array.from({ length: 24 }, (_, sid) => ({
     sid,
@@ -172,6 +189,191 @@ describe("garden bed positions", () => {
     ]);
     expect(bed.top).toBeGreaterThan(812 * 0.3);
   });
+});
+
+type TestOverride = Omit<FlowerPartOverride, "id"> & { id?: bigint };
+
+function wireMerge(rows: TestOverride[] = []) {
+  const session: FlowerSession = {
+    id: 3n,
+    owner: new Identity(1n),
+    createdAt: new Timestamp(0n),
+    prompt: "merge",
+    canvasX: 50,
+    canvasY: 50,
+    arrangementLevel: 7,
+    flowerCount: 100,
+    generation: 1,
+    status: { tag: "Designing" },
+  };
+  let scans = 0;
+  let insert: (ctx: unknown, session: FlowerSession) => void;
+  let add: (ctx: unknown, row: TestOverride) => void;
+  let remove: typeof add;
+  const table = {
+    onUpdate() {},
+    onDelete() {},
+    removeOnInsert() {},
+    removeOnUpdate() {},
+    removeOnDelete() {},
+  };
+  const db = {
+    flowerSession: {
+      ...table,
+      iter: () => [],
+      id: { find: () => session },
+      onInsert(handler: typeof insert) {
+        insert = handler;
+      },
+    },
+    flowerSpec: { ...table, sessionId: { find: () => null }, onInsert() {} },
+    partOverride: {
+      ...table,
+      iter() {
+        scans++;
+        return rows;
+      },
+      onDelete(handler: typeof remove) {
+        remove = handler;
+      },
+      onInsert(handler: typeof add) {
+        add = handler;
+      },
+    },
+  };
+  const sim = { set_bed() {}, flower_count: () => 0, upsert_flower() {} };
+  const draws: Parameters<CanvasEvents["setArrangement"]>[] = [];
+  const canvas: CanvasEvents = {
+    setArrangement: (...args) => draws.push(args),
+  };
+  const identity = spyOn(connection, "getMyIdentity").mockReturnValue(
+    session.owner,
+  );
+  // @ts-expect-error Only the insert callbacks and simulation methods used here are needed.
+  const unwire = wireToWasm({ db }, sim, canvas);
+  return {
+    session,
+    draws,
+    scans: () => scans,
+    insert: (next: FlowerSession) => insert(null, next),
+    add: (row: TestOverride) => add(null, row),
+    remove: (row: TestOverride) => remove(null, row),
+    close: () => {
+      unwire();
+      identity.mockRestore();
+    },
+  };
+}
+
+test("a child inherits its same-batch parent's adornment before parent callbacks", () => {
+  const rows: TestOverride[] = [];
+  const { session, draws, insert, add, close } = wireMerge(rows);
+  const parent = { ...session, id: 1n };
+  const look = {
+    id: 1n,
+    createdAt: parent.createdAt,
+    sessionId: parent.id,
+    partPath: "arrangement",
+    overrideJson: JSON.stringify({ adornment_spec: arch }),
+    forkedFrom: "",
+  };
+  const stem = {
+    ...look,
+    id: 2n,
+    sessionId: session.id,
+    partPath: "constituent:0",
+    overrideJson: "name: Iris",
+    forkedFrom: "merge:1+2",
+  };
+  try {
+    rows.push(look, stem);
+    insert(session);
+    expect(draws).toHaveLength(1);
+    expect(draws[0]![0]).toBe(Number(session.id));
+    expect(draws[0]![2]?.adornment_spec).toEqual(arch);
+    add(look);
+    expect(draws[1]![0]).toBe(Number(parent.id));
+    insert(parent);
+    add(stem);
+    expect(draws.filter(([sid]) => sid === Number(session.id))).toHaveLength(1);
+  } finally {
+    close();
+  }
+});
+
+test("deleting an old id-less override keeps its replacement at the same path", () => {
+  const { session, draws, add, remove, close } = wireMerge();
+  const old = {
+    sessionId: session.id,
+    createdAt: session.createdAt,
+    partPath: "constituent:0",
+    overrideJson: "name: Rose",
+    forkedFrom: "",
+  };
+  const next = { ...old, overrideJson: "name: Iris" };
+  const moved = { ...next, forkedFrom: "merge:1+2" };
+  try {
+    add(old);
+    add(next);
+    remove(old);
+    add(moved);
+    remove(next);
+    expect(draws).toHaveLength(3);
+    expect(draws.at(-1)?.[1][0]?.spec).toBe("name: Iris");
+    remove(moved);
+    expect(draws).toHaveLength(4);
+    expect(draws.at(-1)?.[1]).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
+test("a 100-stem merge draws once on insert, then once when named", () => {
+  const rows: FlowerPartOverride[] = [
+    {
+      id: 1n,
+      createdAt: new Timestamp(0n),
+      sessionId: 1n,
+      partPath: "arrangement",
+      overrideJson: "name: Parent",
+      forkedFrom: "",
+    },
+  ];
+  const { session, draws, insert, add, scans, close } = wireMerge(rows);
+  const stems = Array.from({ length: 100 }, (_, i) => ({
+    id: BigInt(i + 2),
+    createdAt: session.createdAt,
+    sessionId: session.id,
+    partPath: `constituent:${i}`,
+    overrideJson: `name: Stem ${i}`,
+    forkedFrom: "merge:1+2",
+  }));
+  try {
+    rows.push(...stems.toReversed());
+    insert(session);
+    expect(draws).toHaveLength(1);
+    expect(draws[0]![1].map(f => f.spec)).toEqual(
+      stems.map(s => s.overrideJson),
+    );
+    expect(draws[0]![2]?.name).toBe("Parent");
+    for (const stem of stems) add({ ...stem });
+    expect(draws).toHaveLength(1);
+    const meta = {
+      id: 102n,
+      createdAt: session.createdAt,
+      sessionId: session.id,
+      partPath: "arrangement",
+      overrideJson: "name: Installation",
+      forkedFrom: "",
+    };
+    rows.push(meta);
+    add(meta);
+    expect(draws).toHaveLength(2);
+    expect(draws[1]![2]?.name).toBe("Installation");
+    expect(scans()).toBe(2);
+  } finally {
+    close();
+  }
 });
 
 test("an inserted design has a simulation body before its first spec", () => {

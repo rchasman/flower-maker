@@ -1,20 +1,7 @@
 import { getNestedValue, parseSpec } from "../lib/utils.ts";
-import type { FlowerPartOverride } from "../spacetime/types.ts";
+export { constituentsFrom } from "../spacetime/arrangements.ts";
 
 export type Constituent = { index: number; spec: string };
-
-export function constituentsFrom(
-  rows: readonly FlowerPartOverride[],
-): Constituent[] {
-  return rows
-    .flatMap(row => {
-      const slot = /^constituent:(\d+)$/.exec(row.partPath)?.[1];
-      return slot === undefined
-        ? []
-        : [{ index: Number(slot), spec: row.overrideJson }];
-    })
-    .sort((a, b) => a.index - b.index);
-}
 
 export function flowerName(
   spec: Record<string, unknown>,
@@ -25,6 +12,26 @@ export function flowerName(
       (value): value is string => typeof value === "string" && !!value.trim(),
     ) ?? fallback
   );
+}
+
+type FlowerLabel = {
+  parsedName: string | undefined;
+  shape: string | undefined;
+};
+const labels = new Map<string, FlowerLabel>();
+
+export function flowerLabel(spec: string): FlowerLabel {
+  const cached = labels.get(spec);
+  if (cached) return cached;
+  const parsed = parseSpec(spec) ?? {};
+  const shape = getNestedValue(parsed, "petals.layers.0.shape");
+  const label = {
+    parsedName: flowerName(parsed, "") || undefined,
+    shape: typeof shape === "string" ? shape : undefined,
+  };
+  if (labels.size >= 1024) labels.delete(labels.keys().next().value!);
+  labels.set(spec, label);
+  return label;
 }
 
 type ConstituentGroup = {
@@ -40,10 +47,8 @@ export function groupConstituents(
 ): ConstituentGroup[] {
   const groups = new Map<string, ConstituentGroup>();
   for (const { index, spec } of constituents) {
-    const parsed = parseSpec(spec) ?? {};
-    const name = flowerName(parsed, `Flower ${index + 1}`);
-    const petalShape = getNestedValue(parsed, "petals.layers.0.shape");
-    const shape = typeof petalShape === "string" ? petalShape : undefined;
+    const { parsedName, shape } = flowerLabel(spec);
+    const name = parsedName ?? `Flower ${index + 1}`;
     const key = JSON.stringify([name, shape]);
     const group = groups.get(key);
     if (group) {
