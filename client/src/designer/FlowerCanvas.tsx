@@ -20,7 +20,7 @@ import { unpackRgb } from "../botanical/inks.ts";
 import { packLightUniform, type LightMode } from "../botanical/lighting.ts";
 import { clamp } from "../botanical/raster.ts";
 import type { BloomBurst } from "../botanical/particles.ts";
-import { buildMarks } from "../botanical/marks.ts";
+import { buildGpuMarks, buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
   isPreparedResident,
@@ -733,7 +733,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       time,
       reduced.matches,
     );
-    const marks = buildMarks(view, instances, {
+    const markOptions = {
       critters,
       debris,
       time,
@@ -754,7 +754,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
               y2: target.placement.y,
             }
           : undefined,
-    });
+    };
     const emitters = packEmitters(
       instances,
       time,
@@ -762,7 +762,12 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       shakeY,
       reduced.matches,
     );
-    frame = { instances, marks, shakeX, shakeY, light, emitters, time };
+    const fallbackMarks = () => buildMarks(view, instances, markOptions);
+    const marks =
+      press.kind === "webgpu"
+        ? { ...buildGpuMarks(view, instances, markOptions), fallbackMarks }
+        : { marks: fallbackMarks() };
+    frame = { instances, ...marks, shakeX, shakeY, light, emitters, time };
     press.draw(frame);
     labels.update({
       plants,
@@ -813,6 +818,14 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     )
       orderDirty = true;
     cache.uploadDirty(next);
+    if (next.kind === "canvas" && frame.fallbackMarks) {
+      try {
+        frame = { ...frame, marks: frame.fallbackMarks() };
+      } catch (error) {
+        console.warn("Canvas fallback could not rebuild marks", error);
+        frame = { ...frame, marks: undefined };
+      }
+    }
     next.draw(frame);
     old.canvas.replaceWith(next.canvas);
     press = next;
@@ -825,8 +838,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       candidate = await tryCreateWebGpuPress(() => {
         lost = true;
         if (destroyed || candidate !== press) return;
-        swap(createCanvasPress());
-        if (retry) void upgrade(false);
+        try {
+          swap(createCanvasPress());
+        } finally {
+          if (retry) void upgrade(false);
+        }
       });
       if (!candidate) return;
       if (destroyed || lost) {
@@ -847,8 +863,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   function position(e: PointerEvent) {
     const rect = stage.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) * cssW) / rect.width,
-      y: ((e.clientY - rect.top) * cssH) / rect.height,
+      x: ((e.clientX - rect.left) * cssW) / (rect.width || 1),
+      y: ((e.clientY - rect.top) * cssH) / (rect.height || 1),
     };
   }
   function pick(x: number, y: number, hitPad: number) {

@@ -94,7 +94,7 @@ carry (`api/flower/order.ts`):
 | Layer             | Tech                                                                    | Role                                                          |
 | ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Multiplayer state | [SpacetimeDB](https://spacetimedb.com) (Rust module)                    | tables and reducers, live sync over WebSocket                 |
-| Client physics    | Rust WASM ([rapier2d](https://rapier.rs))                               | bodies for your zone, bloom-in / wilt-out                     |
+| Client physics    | Blood WASM (`blood/botanical/src/sim.blood`)                            | bodies for your zone, bloom-in / wilt-out                     |
 | Rendering         | [PixiJS](https://pixijs.com) `Graphics`                                 | spec to plan to draw commands; designer canvas and grid cards |
 | UI                | React 19 + TypeScript                                                   | designer, templates, part editor, orders, chat                |
 | AI (text models)  | [Vercel AI SDK](https://sdk.vercel.ai) `streamText` + `Output.object`   | typed answers streamed as partial objects; merge descriptions |
@@ -109,10 +109,10 @@ Browser
 ├── Homepage: one card per zone, rendered by a shared offscreen PixiJS app
 ├── Designer: PixiJS canvas + React panels
 │   ├── Template picker, AI chat, model picker, part editor
-│   ├── rapier2d physics in WASM for your flowers
+│   ├── Blood WASM physics for your flowers
 │   └── Order → JSON payload
 ├── SpacetimeDB TS SDK (WebSocket), useTable hooks
-└── WASM module (crates/client-wasm)
+└── Blood WASM module (botanical rendering and garden simulation)
 
 Server
 ├── SpacetimeDB module (server/spacetimedb, database flower-picker)
@@ -128,7 +128,7 @@ Server
 
 ```bash
 # Prerequisites: Rust with the wasm32-unknown-unknown target, Bun, SpacetimeDB CLI,
-# wasm-pack, wasm-opt (brew install binaryen)
+# wasm-opt (brew install binaryen)
 
 bun install
 cp .env.example .env       # set AI_GATEWAY_API_KEY
@@ -149,8 +149,8 @@ bun run dev                # local spacetime (9300), api (9200), client (9100)
 | `bun run fixtures`         | Rewrite the cross-language spec fixtures              |
 
 After any schema change in `server/spacetimedb/src/lib.rs`, run
-`bun run db:deploy`. After any Rust change under `crates/`, rebuild the client
-WASM with wasm-pack (`docs/09-development.md`).
+`bun run db:deploy`. After changing `blood/botanical`, rebuild the client
+WASM with `bun run build:blood` (see `docs/09-development.md`).
 
 Dashboard: https://spacetimedb.com/flower-picker
 
@@ -159,8 +159,8 @@ Dashboard: https://spacetimedb.com/flower-picker
 ```
 flower-maker/
 ├── crates/
-│   ├── flower-core/            # FlowerSpec schema, genetics, physics, animation, fixtures
-│   └── client-wasm/            # rapier2d simulation for the browser
+│   └── flower-core/            # FlowerSpec schema, genetics, physics, animation, fixtures
+├── blood/botanical/            # browser rendering and garden simulation
 ├── server/spacetimedb/         # SpacetimeDB module: tables and reducers
 ├── client/src/                 # React + PixiJS: grid, designer, renderer, enum catalog
 ├── api/                        # Bun: generation pipeline, combine, order

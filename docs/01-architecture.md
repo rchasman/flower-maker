@@ -17,16 +17,16 @@ Browser (client/, Vite on port 9100)
 ├── Designer (React)
 │   ├── Template picker, AI chat, model picker, part editor, orders, chat
 │   ├── FlowerCanvas: PixiJS, plans from client/src/flower/
-│   └── WASM loop: rapier2d bodies, positions into a Float32Array each frame
+│   └── WASM loop: Blood simulation, positions into a Float32Array each frame
 │
 ├── SpacetimeDB TS SDK (WebSocket)
 │   ├── useTable hooks for every table
 │   └── bridge.ts: table callbacks to the WASM simulation
 │
-└── WASM module (crates/client-wasm)
+└── Blood WASM module (blood/botanical)
     ├── Single-zone physics: your Designing sessions only
     ├── Bloom-in / wilt-out animation
-    └── body_params from the spec: stem archetype and head count
+    └── bk_sim_body_params from the spec: stem archetype and head count
 
 Server
 ├── SpacetimeDB module (server/spacetimedb, database flower-picker)
@@ -94,7 +94,7 @@ payload that a programmatic flower order would carry.
 
 ## Rust Crates
 
-`Cargo.toml` is a workspace with three members.
+`Cargo.toml` is a workspace with two members.
 
 `crates/flower-core` (rlib, no features):
 
@@ -105,14 +105,17 @@ payload that a programmatic flower order would carry.
 | `physics.rs`   | `GardenPhysics` (wind and light), `PhysicsArchetype`, `body_params(spec)`  |
 | `animation.rs` | `FlowerAnimation`: bloom-in, alive, wilt-out, particle state               |
 
-`crates/client-wasm` (cdylib, wasm-bindgen, rapier2d):
-
-| Module          | Holds                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `lib.rs`        | `GardenSimulation`: `upsert_flower`, `wilt_flower`, `remove_flower`, `tick`, `render_data`, `write_to_buffer`, `set_body_position` |
-| `simulation.rs` | the rapier2d world                                                                                                                 |
-| `buffer.rs`     | the 14 float per flower layout for the render buffer                                                                               |
-
 `server/spacetimedb` (cdylib, spacetimedb 2.10): tables and reducers in
 `src/lib.rs`, `flower-core` for `genetics::cross`, `serde_yaml` to read and
 write `flower_spec.spec`.
+
+## Garden simulation
+
+`client/src/wasm/loader.ts` uses the same `botanical_blood.wasm` instance as
+rendering. TypeScript maps session IDs to stable body slots and reads stem
+thickness, height and head count from the spec. `bk_sim_body_params` sets the
+radius and mass. `bk_sim_step` handles collisions, clamps feet to the bed and
+advances bloom and wilt. Held and wilting plants do not push their neighbours.
+
+Each frame `loop.ts` reads a `Float32Array` with a `[count, frame]` header
+followed by `[session_id, x, y, scale, alpha]` for each visible flower.

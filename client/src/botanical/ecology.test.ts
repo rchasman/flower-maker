@@ -12,7 +12,8 @@ import {
   type Debris,
 } from "./dyingDebris.ts";
 import { PALETTE } from "./inks.ts";
-import { buildMarks, buildMarksReference, unpackMarks } from "./marks.ts";
+import { buildMarksReference } from "./referenceOracle.ts";
+import { buildMarks, unpackMarks } from "./marks.ts";
 import { getKernels } from "./bloodWasm.ts";
 import { LIGHT_MODES, packLightUniform } from "./lighting.ts";
 import type { Critter, Species } from "./ecology.ts";

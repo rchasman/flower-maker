@@ -1,0 +1,184 @@
+namespace botanical
+
+test "stem thresholds select four bodies and extra heads grow radius and mass up to separate caps" {
+    let params = [0.0f32; 2]
+    assert sim_body_params(0.4, 0.8, 1, mut params) == 2
+    assert params[0] == 20.0 && params[1] == 0.5
+    assert sim_body_params(0.4, 0.9, 1, mut params) == 2
+    assert params[0] == 27.0 && params[1] == 1.0
+    assert sim_body_params(0.5, 0.8, 1, mut params) == 2
+    assert params[0] == 43.0 && params[1] == 1.5
+    assert sim_body_params(0.5, 0.9, 1, mut params) == 2
+    assert params[0] == 39.0 && params[1] == 2.0
+    assert sim_body_params(0.2, 0.5, 0, mut params) == 2
+    assert params[0] == 20.0 && params[1] == 0.5
+    assert sim_body_params(0.2, 0.5, 7, mut params) == 2
+    assert params[0] == 38.0 && params[1] == 0.8
+    assert sim_body_params(0.2, 0.5, 16, mut params) == 2
+    assert params[0] == 50.0 && params[1] == 1.25
+    assert sim_body_params(0.2, 0.5, 100, mut params) == 2
+    assert params[0] == 50.0 && params[1] == 1.5
+}
+
+test "free motion damps both velocities without gravity or an unset bed" {
+    let bodies = [2.0f32, 3.0, -18.0, 12.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 5]
+    assert sim_step(mut bodies, 1, 0.25, [0.0f32; 4], 0, mut render) == 1
+    assert bodies[2] == -12.0 && bodies[3] == 8.0
+    assert bodies[0] == -1.0 && bodies[1] == 5.0
+    assert render[1] == -1.0 && render[2] == 5.0
+}
+
+test "a bed stops the foot at each edge and preserves tangential motion" {
+    let bodies = [-1.0f32, 150.0, -3.0, 6.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        200.0, 99.0, -6.0, -3.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        401.0, 301.0, 3.0, 3.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 15]
+    assert sim_step(mut bodies, 3, 0.25, [0.0f32, 100.0, 400.0, 300.0], 1, mut render) == 3
+    assert bodies[0] == 0.0 && bodies[2] == 0.0 && bodies[3] == 4.0
+    assert bodies[11] == 100.0 && bodies[13] == 0.0 && bodies[12] == -4.0
+    assert bodies[20] == 400.0 && bodies[21] == 300.0
+    assert bodies[22] == 0.0 && bodies[23] == 0.0
+    assert render[11] == 400.0 && render[12] == 300.0
+}
+
+test "a held body passes through its neighbour and separates on release even at coincident centers" {
+    let bodies = [30.0f32, 50.0, 0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        0.0, 50.0, 0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    let render = [0.0f32; 10]
+    for step in 0..31 {
+        bodies[10] = step.to_f32()
+        assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+        assert bodies[0] == 30.0 && bodies[1] == 50.0
+        assert render[6] == step.to_f32() && render[7] == 50.0
+    }
+    bodies[18] = 0.0
+    assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    let dx = bodies[10] - bodies[0]
+    let dy = bodies[11] - bodies[1]
+    assert (dx * dx + dy * dy - 400.0).abs() < 0.01
+    assert (bodies[0] + bodies[10] - 60.0).abs() < 0.001
+    assert (bodies[1] + bodies[11] - 100.0).abs() < 0.001
+}
+
+test "coincident centers at the origin separate deterministically even with a zero mass anchor" {
+    let bodies = [0.0f32, 0.0, 0.0, 0.0, 20.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 0.0, 27.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 10]
+    assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    assert bodies[0] == 0.0 && bodies[1] == 0.0
+    let x = bodies[10]
+    let y = bodies[11]
+    assert (x * x + y * y - 2209.0).abs() < 0.01
+    bodies[10] = 0.0
+    bodies[11] = 0.0
+    assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    assert bodies[10] == x && bodies[11] == y
+    bodies[10] = 0.0
+    bodies[11] = 0.0
+    bodies[15] = 0.0
+    assert sim_step(mut bodies, 2, 0.016, [0.0f32], 0, mut render) == 2
+    assert bodies[0] == 0.0 && bodies[1] == 0.0
+    assert bodies[10] == 0.0 && bodies[11] == 0.0
+}
+
+test "overlapping solid flowers settle at the sum of their radii without drifting" {
+    let bodies = [0.0f32, 0.0, 0.0, 0.0, 20.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        0.0, 30.0, 0.0, 0.0, 27.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        0.0, 60.0, 0.0, 0.0, 20.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 15]
+    for step in 0..30 {
+        assert sim_step(mut bodies, 3, 0.016, [0.0f32], 0, mut render) == 3
+    }
+    assert (render[2] - render[7]).abs() >= 46.999
+    assert (render[7] - render[12]).abs() >= 46.999
+    assert (render[2] - render[12]).abs() >= 39.999
+    assert (render[2] + render[7] + render[12] - 90.0).abs() < 0.001
+}
+
+test "a light body takes three times the correction and velocity change of its heavier neighbour" {
+    let bodies = [0.0f32, 0.0, 48.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        16.0, 0.0, 0.0, 0.0, 10.0, 3.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 10]
+    assert sim_step(mut bodies, 2, 0.1, [0.0f32], 0, mut render) == 2
+    // After damping: momentum 40. With restitution 0.3 the separating speed is 12.
+    assert (bodies[2] - 1.0).abs() < 0.001 && (bodies[12] - 13.0).abs() < 0.001
+    assert (bodies[0] + 2.0).abs() < 0.001 && (bodies[10] - 18.0).abs() < 0.001
+}
+
+test "bloom eases out from 85 percent to full scale and opacity in 0.6 seconds without overshoot" {
+    let bodies = [5.0f32, 6.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let render = [0.0f32; 5]
+    assert sim_step(mut bodies, 1, 0.0, [0.0f32], 0, mut render) == 1
+    assert render[3] == 0.85 && render[4] == 0.0
+    for step in 0..5 {
+        let scale = render[3]
+        let alpha = render[4]
+        assert sim_step(mut bodies, 1, 0.15, [0.0f32], 0, mut render) == 1
+        assert render[3] >= scale && render[3] <= 1.0
+        assert render[4] >= alpha && render[4] <= 1.0
+        if step == 1 {
+            assert (render[3] - 0.98125).abs() < 0.00001 && render[4] == 0.875
+        }
+        if step >= 3 {
+            assert bodies[6] == 1.0 && render[3] == 1.0 && render[4] == 1.0
+        }
+    }
+}
+
+test "a wilting ghost shrinks without pushing and disappears after 0.5 seconds" {
+    let bodies = [0.0f32, 0.0, 0.0, 0.0, 10.0, 1.0, 2.0, 0.0, 1.0, 1.0,
+        1.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+    let render = [0.0f32; 10]
+    assert sim_step(mut bodies, 2, 0.0, [0.0f32], 0, mut render) == 2
+    assert render[3] == 1.0 && render[4] == 1.0
+    for step in 0..3 {
+        let scale = render[3]
+        let alpha = render[4]
+        assert sim_step(mut bodies, 2, 0.125, [0.0f32], 0, mut render) == 2
+        assert bodies[10] == 1.0 && bodies[11] == 0.0
+        assert render[3] < scale && render[3] > 0.85
+        assert render[4] < alpha && render[4] > 0.0
+        if step == 1 {
+            assert (render[3] - 0.98125).abs() < 0.00001 && render[4] == 0.875
+        }
+    }
+    assert sim_step(mut bodies, 2, 0.125, [0.0f32], 0, mut render) == 1
+    assert bodies[6] == 3.0 && bodies[9] == 0.0
+    assert render[0] == 1.0 && render[1] == 1.0 && render[2] == 0.0
+    assert sim_step(mut bodies, 2, 0.125, [0.0f32], 0, mut render) == 1
+}
+
+test "sparse slots render densely in slot order and inactive bodies neither move nor collide" {
+    let bodies = [0.0f32; 40]
+    bodies[2] = 80.0
+    bodies[4] = 100.0
+    bodies[5] = 1.0
+    for slot in 0..2 {
+        let a = 10 + slot * 20
+        bodies[a] = 1.0 + slot.to_f32() * 30.0
+        bodies[a + 1] = 2.0
+        bodies[a + 4] = 10.0
+        bodies[a + 5] = 1.0
+        bodies[a + 6] = 1.0
+        bodies[a + 9] = 1.0
+    }
+    let render = [-1.0f32; 11]
+    assert sim_step(mut bodies, 4, 0.25, [0.0f32], 0, mut render) == 2
+    assert bodies[0] == 0.0 && bodies[2] == 80.0
+    let expected = [1.0f32, 1.0, 2.0, 1.0, 1.0, 3.0, 31.0, 2.0, 1.0, 1.0, -1.0]
+    for i in 0..11 { assert render[i] == expected[i] }
+}
+
+test "short buffers never receive partial records and missing bed edges do not clamp" {
+    let params = [-1.0f32]
+    assert sim_body_params(0.4, 0.8, 1, mut params) == 0 && params[0] == -1.0
+    let bodies = [-5.0f32, 3.0, 0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        55.0, 3.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 1.0, -1.0]
+    let render = [-1.0f32; 9]
+    assert sim_step(mut bodies, 1, 0.3, [0.0f32; 3], 1, mut render) == 1
+    assert render[1] == -5.0 && bodies[17] == 0.0
+    assert sim_step(mut bodies, 3, 0.3, [0.0f32; 3], 1, mut render) == 1
+    assert bodies[17] == 0.5 && bodies[20] == -1.0
+    for i in 5..9 { assert render[i] == -1.0 }
+}

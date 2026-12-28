@@ -1,13 +1,10 @@
+import { composeReference } from "./referenceOracle.ts";
 import { expect, test } from "bun:test";
 import { AURA_KINDS } from "../data/flower-enums.ts";
 import { dischargeFlash, dischargeSlots, PRISM_INKS } from "./auraLight.ts";
 import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
 import { packDrawList, PLANT_WORDS } from "./drawList.ts";
-import {
-  composeFrame,
-  composeReference,
-  engravedPlate,
-} from "./canvasPress.ts";
+import { composeFrame, engravedPlate } from "./canvasPress.ts";
 import {
   emitGround,
   emitInk,

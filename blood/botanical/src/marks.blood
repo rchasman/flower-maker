@@ -39,6 +39,10 @@ pub fn marks_plot(stage: [i32], width: u32, height: u32, mut slots: [u32], mut m
 
 // Only visit occupied pixels. The ABI reserves palette, but mark_light uses packed inks.
 pub fn marks_finish(light: [i32], palette: [u32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_finish_v2(light, width, mut slots, mut marks, count)
+}
+
+pub fn marks_finish_v2(light: [i32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
     let has_light = light.len() > 0 && light[0] != 0
     for pos in 0..count {
         let k = 2 * pos
@@ -65,22 +69,34 @@ priv fn mark_grain(noise: [u8], x: i32, y: i32, seed: i32) -> f64 {
 
 // cfg: footX, footY, width, height, shakeX, shakeY, halfW, ringInkIndex, seed.
 pub fn marks_contact(cfg: [i32], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    let contact = [cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], cfg[7], cfg[8]]
+    let rx = cfg[6].to_f64()
+    let radii = [rx, 5.0, rx, 5.0]
+    marks_contact_ellipse(contact, radii, noise, palette, mut slots, mut marks, count)
+}
+
+// cfg: groundX, groundY, width, height, dx, dy, ringInkIndex, seed.
+// radii: shadowRx, shadowRy, ringRx, ringRy.
+pub fn marks_contact_ellipse(cfg: [i32], radii: [f64], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
     let x = cfg[0] + cfg[4]
     let y = cfg[1] + cfg[5]
     let width = cfg[2].to_u32()
     let height = cfg[3].to_u32()
-    let half_w = cfg[6]
-    let ring = cfg[7]
+    let ring = cfg[6]
+    let seed = cfg[7]
+    let w = radii[2].floor().to_i32()
+    let h = radii[3].ceil().to_i32()
     let next = count
-    for j in -6i32..7 {
-        let v = j.to_f64() / 5.0
-        for i in -half_w..(half_w + 1) {
-            let u = i.to_f64() / half_w.to_f64()
-            let f = u * u + v * v
+    for j in -h..(h + 1) {
+        let rv = j.to_f64() / radii[3]
+        let sv = j.to_f64() / radii[1]
+        for i in -w..(w + 1) {
+            let ru = i.to_f64() / radii[2]
+            let su = i.to_f64() / radii[0]
             let ink = 6u32
-            if ring != 0 && (f - 0.86).abs() < 0.17 {
+            if ring != 0 && (ru * ru + rv * rv - 0.86).abs() < 0.17 {
                 ink = ring.to_u32()
-            } else if mark_grain(noise, i, j, cfg[8]) >= 0.85 - f {
+            } else if mark_grain(noise, i, j, seed) >= 0.85 - (su * su + sv * sv) {
                 continue
             }
             next = marks_put(x + i, y + j, palette[ink], true, false, width, height, mut slots, mut marks, next)

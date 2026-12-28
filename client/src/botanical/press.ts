@@ -8,7 +8,42 @@ export interface PressView {
   height: number;
   scale?: number;
 }
+export interface GpuAuraJob {
+  kindIndex: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  footX: number;
+  footY: number;
+  growth: number;
+  dx: number;
+  dy: number;
+  R: number;
+  T: number;
+  strength: number;
+  plateMinY: number;
+  crownMinY: number;
+  crownMaxY: number;
+  crownCx: number;
+  crownCy: number;
+  crownHalfW: number;
+  gx: number;
+  gy: number;
+  gw: number;
+  gh: number;
+  rowOffsets: Int32Array;
+  dist: Uint16Array;
+  heat?: Float32Array;
+  heatKey?: object;
+  heatVersion?: number;
+  inks: Uint32Array;
+}
 export interface PressFrame {
+  preMarks?: PackedMarks;
+  postMarks?: PackedMarks;
+  auras?: readonly GpuAuraJob[];
+  fallbackMarks?: () => PackedMarks;
   instances: readonly Instance[];
   marks?: PackedMarks;
   shakeX?: number;

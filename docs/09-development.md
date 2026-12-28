@@ -5,7 +5,7 @@
 - Rust (stable) with the `wasm32-unknown-unknown` target
 - Bun 1.x
 - SpacetimeDB CLI 2.x
-- wasm-pack, for the client WASM build
+- Blood compiler, only to rebuild the client WASM
 - wasm-opt from binaryen, for the SpacetimeDB module build
 
 `bun run setup` (`scripts/setup.sh`) checks for `bun`, `spacetime` and
@@ -75,17 +75,17 @@ and commit the regenerated bindings.
 
 ## Rebuilding the client WASM
 
-Vercel has no Rust toolchain, so the wasm-pack output in
-`client/src/wasm/pkg/` is committed. After any change to
-`crates/flower-core` or `crates/client-wasm`:
+The client uses one committed Blood module for botanical rendering and the
+garden simulation. After editing `blood/botanical/`, run from the repo root:
 
 ```bash
-cd crates/client-wasm
-wasm-pack build --target web --out-dir ../../client/src/wasm/pkg
+bun run build:blood
+(cd client && bun test src/wasm)
 ```
 
-`client/src/wasm/loader.ts` imports `./pkg/client_wasm.js`. When the import
-fails it falls back to a stub simulation with no physics.
+Commit the rebuilt `client/src/botanical/wasm/botanical_blood.wasm` and its
+updated stamp. The garden requires the Blood kernels. Changes to the Rust
+workspace do not require rebuilding the browser module.
 
 ## Fixtures
 
@@ -118,26 +118,23 @@ profiles or the assembler change.
 
 ```
 flower-maker/
-├── Cargo.toml                  # Rust workspace: flower-core, client-wasm, server/spacetimedb
+├── Cargo.toml                  # Rust workspace: flower-core, server/spacetimedb
 ├── package.json                # Bun workspaces: client, api, agents; the scripts above
 ├── vercel.json                 # two services: client (static) and api (Bun)
 ├── .env.example
 │
 ├── crates/
-│   ├── flower-core/            # rlib
-│   │   ├── src/
-│   │   │   ├── catalog.rs      # FlowerSpec types and enums
-│   │   │   ├── genetics.rs     # cross()
-│   │   │   ├── physics.rs      # GardenPhysics, PhysicsArchetype, body_params
-│   │   │   └── animation.rs    # bloom-in / wilt-out
-│   │   └── tests/
-│   │       ├── fixtures.rs     # parses every fixture
-│   │       └── fixtures/       # one YAML per family plus contract-smoke.yaml
-│   └── client-wasm/            # cdylib
-│       └── src/
-│           ├── lib.rs          # GardenSimulation (wasm-bindgen)
-│           ├── simulation.rs   # rapier2d world
-│           └── buffer.rs       # render buffer layout
+│   └── flower-core/            # rlib
+│       ├── src/
+│       │   ├── catalog.rs      # FlowerSpec types and enums
+│       │   ├── genetics.rs     # cross()
+│       │   ├── physics.rs      # GardenPhysics, PhysicsArchetype, body_params
+│       │   └── animation.rs    # bloom-in / wilt-out
+│       └── tests/
+│           ├── fixtures.rs     # parses every fixture
+│           └── fixtures/       # one YAML per family plus contract-smoke.yaml
+│
+├── blood/botanical/src/        # Blood WASM kernels, including sim.blood
 │
 ├── server/
 │   ├── spacetime.json          # maincloud config
@@ -175,7 +172,7 @@ flower-maker/
 │   ├── designer/               # DesignerView, FlowerCanvas, TemplatePicker, PartEditor
 │   ├── homepage/               # FlowerGrid, PixiMiniCanvas
 │   ├── spacetime/              # connection, hooks, bridge, module_bindings/
-│   ├── wasm/                   # loader.ts, loop.ts, pkg/ (committed wasm-pack output)
+│   ├── wasm/                   # Blood GardenSim adapter, animation loop and tests
 │   ├── orders/                 # OrderFlow, OrderFeed, ActivityFeed
 │   ├── settings/               # ModelPicker
 │   ├── session/, social/, auth/, ui/, styles/, lib/

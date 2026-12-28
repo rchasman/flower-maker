@@ -344,3 +344,279 @@ fn stampMarks(@builtin(global_invocation_id) id: vec3u) {
     if (mark.x >> 31u) != 0u && atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
     textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
 }
+
+// Scalar layout matches the 26 words per job packed by webgpuPress.ts.
+struct Aura {
+    kind: f32, left: f32, right: f32, top: f32, bottom: f32,
+    footX: f32, footY: f32, growth: f32, dx: f32, dy: f32,
+    radius: f32, time: f32, strength: f32, minY: f32,
+    crownTop: f32, crownBottom: f32, cx: f32, cy: f32, halfWidth: f32,
+    gx: f32, gy: f32, gw: f32, gh: f32, rowBase: f32, distSlot: f32, heatBase: f32,
+}
+@group(0) @binding(12) var<storage, read> auraDescs: array<Aura>;
+@group(0) @binding(13) var<storage, read> auraRows: array<i32>;
+@group(0) @binding(14) var<storage, read> auraDists: array<u32>;
+@group(0) @binding(15) var<storage, read> auraHeats: array<vec4f>;
+@group(0) @binding(16) var<storage, read_write> auraVis: array<atomic<u32>>;
+@group(0) @binding(17) var<storage, read> auraInks: array<u32>;
+
+fn markLight(c: u32, x: i32, y: i32) -> u32 {
+    switch light.mode {
+        case 1: { return mixInk(c,GOLD,28); }
+        case 2: { return mixInk(c,GOLD,beamAt(x,y) >> 2u); }
+        case 3: {
+            let fall = lanternAt(x,y);
+            return mixInk(mixInk(c,0xff090909u,128-(fall >> 1u)),GOLD,fall >> 2u);
+        }
+        case 4: { return mixInk(c,INDIGO,96+(shimmer(y) >> 1u)); }
+        case 5: { return mixInk(mixInk(c,0xff090909u,96),SCARLET,72); }
+        default: { return c; }
+    }
+}
+
+// Grain is screen-anchored; the interpolated value noise is in plate space.
+fn auraGrain(p: vec2i, seed: u32) -> f32 { return (f32(grainAt(p,seed))+0.5)/256.0; }
+fn lattice(p: vec2i) -> f32 { return f32(grainAt(p,0u))/255.0; }
+fn n(x: f32, y: f32) -> f32 {
+    let p = vec2f(x,y);
+    let i = vec2i(floor(p));
+    let u = smoothstep(vec2f(0),vec2f(1),fract(p));
+    return mix(mix(lattice(i),lattice(i+vec2i(1,0)),u.x),
+               mix(lattice(i+vec2i(0,1)),lattice(i+vec2i(1)),u.x),u.y);
+}
+fn fbm(x: f32, y: f32) -> f32 {
+    return (n(x,y)+0.5*n(2*x+17,2*y)+0.25*n(4*x+41,4*y))/1.75;
+}
+fn distAt(f: Aura, p: vec2f) -> f32 {
+    let rounded = vec2i(floor(p+0.5))+56;
+    let q = clamp(rounded,vec2i(0),vec2i(271,303));
+    let index = u32(q.y*272+q.x);
+    let pair = auraDists[u32(f.distSlot)*41344u+(index >> 1u)];
+    let d = f32((pair >> ((index & 1u)*16u)) & 65535u)/5.0;
+    if any(q != rounded) { return d+length(p+56.0-vec2f(q)); }
+    return d;
+}
+fn moonDetail(f: Aura, p: vec2f) -> f32 {
+    let dx = distAt(f,p+vec2f(1,0))-distAt(f,p-vec2f(1,0));
+    let dy = distAt(f,p+vec2f(0,1))-distAt(f,p-vec2f(0,1));
+    let len = length(vec2f(dx,dy));
+    if len == 0.0 { return 0.8; }
+    return max(0.0,(-0.6*dx-0.8*dy)/len);
+}
+fn hue(t: f32, grain: f32, size: i32) -> i32 {
+    return ((i32(floor(t+grain))%size)+size)%size;
+}
+struct Dot { density: f32, energy: f32, ramp: i32 }
+const EMPTY_DOT = Dot(0,0,0);
+const MIST = 0;
+const SPARKLE = 1;
+const ETHEREAL = 2;
+const PRISMATIC = 3;
+const SHADOW = 4;
+const FLAME = 5;
+const FROST = 6;
+const ELECTRIC = 7;
+const AURORA = 8;
+const NEBULA = 9;
+const CRYSTAL = 10;
+const MOONLIGHT = 11;
+const SOLAR = 12;
+const VOID_AURA = 13;
+const RAINBOW = 14;
+const STORM = 15;
+const CAPS = array<f32,16>(0.36,0.1,0.42,0.42,0.56,0.6,0.6,0.08,0.46,0.5,0.6,0.58,0.6,0.6,0.55,0.5);
+
+// Each primitive checks its static density ceiling before dynamic noise.
+fn plume(f: Aura, p: vec2f, d: f32, threshold: f32) -> Dot {
+    var pool = 0.0;
+    var source = 1.0;
+    if i32(f.kind) == SHADOW { pool = exp(-abs(p.y-188.0)/4.0-d/(0.55*f.radius)); }
+    else { source -= 0.78*smoothstep(f.crownBottom,f.crownBottom+f.radius,p.y-2.0); }
+    let ceiling = 1.0-max(0.0,d-5.0)/(2.4*f.radius);
+    if threshold >= 0.38*pool+0.6*source*pow(ceiling,1.5) { return EMPTY_DOT; }
+    let q = (p-vec2f(f.gx,f.gy))*0.5;
+    if any(q < vec2f(0)) || any(q+1.0 >= vec2f(f.gw,f.gh)) { return EMPTY_DOT; }
+    let stride = u32(f.gw);
+    let k = u32(f.heatBase)+u32(q.y)*stride+u32(q.x);
+    let uv = fract(q);
+    let heat = mix(mix(auraHeats[k],auraHeats[k+1u],uv.x),
+                   mix(auraHeats[k+stride],auraHeats[k+stride+1u],uv.x),uv.y);
+    let h = heat.x;
+    let v = h*sqrt(h)*heat.y*(1.0-(1.0-h)*smoothstep(0.0,1.0,1.2-1.6*heat.z));
+    return Dot(0.6*v+0.38*pool,1.35*v+0.4*pool,0);
+}
+fn veil(f: Aura, p: vec2f, d: f32, threshold: f32, grain: f32) -> Dot {
+    let kind = i32(f.kind);
+    let r = f.radius;
+    let t = f.time;
+    if kind == AURORA {
+        let v = (f.crownBottom-p.y)/(f.crownBottom-f.crownTop+1.0+1.3*r);
+        let sides = 1.0-smoothstep(f.halfWidth,f.halfWidth+r,abs(p.x-f.cx));
+        let detail = smoothstep(0.0,1.0,v*6.0)*(1.0-smoothstep(0.52,1.0,v))*sides;
+        if threshold >= 0.54*detail { return EMPTY_DOT; }
+        let ribbon = n(p.x/6.0+2.0*n(p.x/32.0,p.y/54.0+t*0.2),t*0.32+p.y/110.0);
+        let e = detail*(0.3+0.9*ribbon);
+        return Dot(0.45*ribbon*e,e,hue(saturate(v*1.2)*3.0,grain,4));
+    }
+    if kind == STORM {
+        if threshold >= 1.0 { return EMPTY_DOT; }
+        let h = (f.minY-p.y)/r;
+        let billow = fbm(p.x/17.0+t*0.28,p.y/12.0);
+        let e = smoothstep(0.0,1.0,(h-0.12)*6.0)*smoothstep(0.0,1.0,(0.52+0.52*billow-h)*6.0)*(0.38+billow);
+        return Dot(0.48*e,e,0);
+    }
+    let fall = exp(-d/r/0.64);
+    var rime = 0.0;
+    var band = 0.0;
+    if kind == FROST {
+        rime = 0.6*exp(-d/1.6)*smoothstep(0.0,1.0,1.6*n(p.x/1.7,p.y/1.7)-0.3);
+        if threshold >= rime+0.162*fall { return EMPTY_DOT; }
+        band = 0.45*smoothstep(0.0,1.0,(p.y-f.crownTop+4.0)/10.0);
+    } else {
+        band = smoothstep(0.0,1.0,(p.y-188.0+r)/(0.8*r))*smoothstep(0.0,1.0,(194.0-p.y)/6.0);
+        if threshold >= 0.36*fall*band { return EMPTY_DOT; }
+    }
+    let level = select(p.y,p.y-t*4.0,kind == FROST);
+    let strata = fbm(p.x/29.0-t*0.43,level/4.8);
+    let e = smoothstep(0.0,1.0,strata*1.8-0.32)*fall*band;
+    return Dot(rime+0.36*e,2.8*rime+e,0);
+}
+
+fn halo(f: Aura, p: vec2f, u: f32, threshold: f32) -> Dot {
+    let kind = i32(f.kind);
+    let fall = exp(-u/0.6);
+    let t = f.time;
+    if kind == SPARKLE { return Dot(0.1*fall,fall,0); }
+    if kind == ELECTRIC { return Dot(0.08*fall,fall,0); }
+    if kind == MOONLIGHT {
+        let detail = moonDetail(f,p);
+        if threshold >= 0.65*detail*fall { return EMPTY_DOT; }
+        let e = fall*detail*(1.1+0.2*n(p.x/22.0+t*0.2,p.y/19.0));
+        return Dot(0.5*e,e,0);
+    }
+    if kind == NEBULA {
+        if threshold >= 0.54*fall { return EMPTY_DOT; }
+        let warp = fbm(p.x/26.0,p.y/26.0+t*0.2);
+        let gas = fbm(p.x/16.0+warp*2.0+t*0.16,p.y/14.0-warp*2.0);
+        let e = fall*smoothstep(0.0,1.0,1.9*gas-0.34)*1.35;
+        return Dot(0.4*e,e,select(0,1,warp < 0.5));
+    }
+    if kind == VOID_AURA && u < 0.35 { return Dot(0.6,fall,-1); }
+    let delta = p-vec2f(f.cx,f.cy);
+    let len = length(delta);
+    let dir = delta/select(len,1.0,len == 0.0);
+    if kind == SOLAR {
+        if threshold >= 0.663*fall { return EMPTY_DOT; }
+        let corona = n(5.0*dir.x+t*0.2,5.0*dir.y);
+        let e = fall*(1.0+0.44*corona);
+        return Dot(0.46*e,e,0);
+    }
+    let fringeFall = exp(-(u-0.35)*5.0);
+    if threshold >= 0.55*fringeFall { return EMPTY_DOT; }
+    let fringe = n(8.0*dir.x+u*6.0+t,8.0*dir.y+u*5.0+t);
+    let e = smoothstep(0.0,1.0,1.8*fringe-0.34)*fringeFall;
+    return Dot(0.55*e,e,0);
+}
+fn contour(f: Aura, p: vec2f, d: f32, threshold: f32, grain: f32) -> Dot {
+    let u = d/f.radius;
+    let t = f.time;
+    if i32(f.kind) == PRISMATIC {
+        let fall = exp(-u/0.6);
+        if threshold >= 0.42*fall { return EMPTY_DOT; }
+        let phi = d/5.0+0.6*n(p.x/18.0,p.y/18.0)-0.1*t;
+        let band = 0.5+0.5*cos(6.283185307*phi);
+        return Dot(0.42*fall*band*band*band,fall,hue(phi,grain,5));
+    }
+    if i32(f.kind) == RAINBOW {
+        let detail = moonDetail(f,p);
+        if threshold >= 0.528*detail*(1.0-u*0.55) { return EMPTY_DOT; }
+        let e = detail*(1.0-u*0.55)*(0.95+0.15*n(p.x/18.0,p.y/18.0+t*0.2));
+        return Dot(0.48*e,e,hue(saturate(u*1.18)*4.0,grain,5));
+    }
+    let fall = exp(-u/0.45);
+    if threshold >= 0.8*fall { return EMPTY_DOT; }
+    let i = floor(p.x/14.0+0.52*n(p.x/13.0,p.y/12.0));
+    let j = floor(p.y/14.0+0.5*n(p.x/11.0+21.0,p.y/15.0));
+    let cell = vec2i(i32(i),i32(j));
+    let angle = i32(floor(lattice(cell)*2.999));
+    var axis = p.y;
+    if angle != 0 { axis = 0.5*p.y+select(-0.866,0.866,angle == 1)*p.x; }
+    if fract(axis/4.0) >= 0.25 { return EMPTY_DOT; }
+    let e = fall*(0.38+0.62*lattice(cell+vec2i(27,0)));
+    return Dot(0.8*e,e*(1.25+0.32*sin(t+i*3.0+j)),0);
+}
+
+@compute @workgroup_size(8,8)
+fn splatAura(@builtin(global_invocation_id) id: vec3u) {
+    let f = auraDescs[id.z];
+    let q = vec2i(i32(f.left),i32(f.top))+vec2i(id.xy);
+    if q.x > i32(f.right) || q.y > i32(f.bottom) { return; }
+    let kind = i32(f.kind);
+    let cap = min(0.6,CAPS[kind]*f.strength);
+    let g = auraGrain(q,0x51a7u);
+    if g >= cap { return; }
+    let origin = vec2f(f.footX+f32(auraRows[u32(f.rowBase)+id.y]),f.footY);
+    let p = vec2f(80,188)+(vec2f(q)-origin)/f.growth;
+    if kind == MIST && (p.y < 188.0-f.radius || p.y > 194.0) { return; }
+    if kind == STORM && p.y > f.minY-4.0 { return; }
+    if kind == AURORA && p.y > f.crownBottom { return; }
+    let pluming = kind == ETHEREAL || kind == SHADOW || kind == FLAME;
+    let reach = select(f.radius,1.5*f.radius,pluming);
+    let d = distAt(f,p);
+    if d <= 0.0 || d >= reach { return; }
+    let fade = 1.0-smoothstep(0.68,0.97,d/reach);
+    if fade <= 0.0 { return; }
+    let threshold = g/(fade*f.strength);
+    var ink: Dot;
+    if pluming { ink = plume(f,p,d,threshold); }
+    else if kind == MIST || kind == FROST || kind == AURORA || kind == STORM {
+        ink = veil(f,p,d,threshold,auraGrain(q,923u));
+    } else if kind == PRISMATIC || kind == RAINBOW || kind == CRYSTAL {
+        ink = contour(f,p,d,threshold,auraGrain(q,923u));
+    } else { ink = halo(f,p,d/f.radius,threshold); }
+    let density = min(cap,ink.density*f.strength*fade);
+    if g >= density { return; }
+    let value = ink.energy*fade*(1.15-0.6*g/density);
+    let step = u32(value <= 0.9)+u32(value <= 0.56)+u32(value <= 0.26);
+    let slot = select(4u*u32(ink.ramp)+step,20u,ink.ramp < 0);
+    let pixel = vec2u(q+vec2i(i32(f.dx),i32(f.dy)));
+    atomicMax(&auraVis[pixel.y*view.x+pixel.x],((id.z+1u) << 5u) | slot);
+}
+
+// A rear ground mark reserves 1 for gust occupancy; foreground marks win
+// every atomicMax. Ordinary aura winners start at 32.
+@compute @workgroup_size(64)
+fn stampPreMarks(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= view.z { return; }
+    let mark = marks[id.x];
+    let index = mark.x & 0x3fffffffu;
+    if index >= view.x*view.y { return; }
+    let behind = (mark.x >> 31u) != 0u;
+    atomicStore(&auraVis[index],select(0xffffffffu,1u,behind));
+    if behind && atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
+    textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
+}
+@compute @workgroup_size(8,8)
+fn stampAura(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= view.xy) { return; }
+    let index = id.y*view.x+id.x;
+    let val = atomicLoad(&auraVis[index]);
+    if val < 32u || val == 0xffffffffu || atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
+    let order = (val >> 5u)-1u;
+    let slot = val & 31u;
+    var color = 0xff040404u;
+    if slot < 20u { color = auraInks[order*20u+slot]; }
+    if light.mode != 0 { color = markLight(color,i32(id.x),i32(id.y)); }
+    textureStore(resolved,vec2i(id.xy),unpack4x8unorm(color));
+}
+@compute @workgroup_size(64)
+fn stampPostMarks(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= view.z { return; }
+    let mark = marks[id.x];
+    let index = mark.x & 0x3fffffffu;
+    if index >= view.x*view.y { return; }
+    let prior = atomicLoad(&auraVis[index]);
+    if (mark.x & 0x40000000u) != 0u && prior != 0u { return; }
+    if (mark.x >> 31u) != 0u && (prior == 0xffffffffu || atomicLoad(&visibility[index]) >= PLANT_KEY) { return; }
+    textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
+}

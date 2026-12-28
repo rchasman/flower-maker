@@ -1,10 +1,10 @@
+import { markLight } from "./referenceOracle.ts";
 import { expect, test } from "bun:test";
 import { AURA_KINDS, PARTICLE_KINDS } from "../data/flower-enums.ts";
 import { dischargeSlots } from "./auraLight.ts";
 import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
 import {
   ARCHIVAL_LIGHT,
-  markLight,
   packLightUniform,
   type LightMode,
 } from "./lighting.ts";

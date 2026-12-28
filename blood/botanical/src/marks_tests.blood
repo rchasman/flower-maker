@@ -29,15 +29,54 @@ test "mark plot clips quads and preserves signed color bits and both flags" {
 
 test "mark finish lights only staged ink, retains ground and clears occupied slots" {
     let light = [2i32, 51, 34, 12, 576, -20, 120, 90]
-    let palette = [0u32; 32]
     let slots = [0u32; 1680]
     let marks = [0u32; 4]
     let count = marks_put(32, 13, 0xff345678, true, true, 120, 14, mut slots, mut marks, 0)
     count = marks_put(0, 0, 0xff345678, false, false, 120, 14, mut slots, mut marks, count)
-    assert marks_finish(light, palette, 120, mut slots, mut marks, count) == 2
+    assert marks_finish_v2(light, 120, mut slots, mut marks, count) == 2
     assert marks[0] == 0x80000638 && marks[1] == 0xff447697
     assert marks[2] == 0 && marks[3] == 0xff345678
     assert slots[1592] == 0 && slots[0] == 0
+}
+
+// Fingerprint every ordered (pixel, ink) pair from marks.ts contact with this tile.
+@overflow(wrap)
+priv fn check_contact(radii: [f64], ring: i32, rings: u32, shadows: u32, expected: u32) {
+    let noise = [0u8; 4096]
+    for i in 0..4096 { noise[i] = ((i % 64 * 73 + i / 64 * 97) & 255).to_u8() }
+    let cfg = [46i32, 17, 97, 33, 2, -1, ring, 257]
+    let palette = [0u32; 14]
+    palette[6] = 6
+    palette[13] = 13
+    let slots = [0u32; 3201]
+    let marks = [0u32; 6402]
+    let count = marks_contact_ellipse(cfg, radii, noise, palette, mut slots, mut marks, 0)
+    assert count == rings + shadows
+    let hash = 0u32
+    let ring_count = 0u32
+    for i in 0..count {
+        let key = marks[2 * i]
+        assert (key & 0xc0000000) == 0x80000000
+        let index = key & 0x3fffffff
+        assert slots[index] == i + 1
+        let ink = marks[2 * i + 1]
+        assert ink == 6 || ink == 13
+        if ink == 13 { ring_count = ring_count + 1 }
+        hash = (hash * 31 + index) * 31 + ink
+    }
+    assert ring_count == rings && hash == expected
+}
+
+test "single flower contact matches TS with and without the target ring" {
+    let radii = [17.0f64, 5.0, 17.0, 5.0]
+    check_contact(radii, 13, 84, 92, 285270711)
+    check_contact(radii, 0, 0, 95, 2001070725)
+}
+
+test "baseR 38 vessel contact matches separate TS shadow and ring ellipses" {
+    let radii = [41.0f64, 9.02, 44.0, 11.44]
+    check_contact(radii, 13, 536, 411, 2546164010)
+    check_contact(radii, 0, 0, 411, 3784846450)
 }
 
 test "mark contact matches the clipped shaken target row from buildMarks" {
@@ -45,13 +84,14 @@ test "mark contact matches the clipped shaken target row from buildMarks" {
     let row = [249u8, 61, 5, 228, 93, 190, 137, 18, 207, 174, 251, 8, 166, 225, 183, 150, 101, 17]
     let noise = [0u8; 4096]
     for i in 0..18 { noise[65 + i] = row[i] }
-    let cfg = [-1i32, 1, 18, 1, 1, -1, 17, 13, 257]
+    let cfg = [-1i32, 1, 18, 1, 1, -1, 13, 257]
+    let radii = [17.0f64, 5.0, 17.0, 5.0]
     let palette = [0u32; 14]
     palette[6] = 0xff090909
     palette[13] = 0xff7ae4ff
     let slots = [0u32; 18]
     let marks = [0u32; 36]
-    let count = marks_contact(cfg, noise, palette, mut slots, mut marks, 0)
+    let count = marks_contact_ellipse(cfg, radii, noise, palette, mut slots, mut marks, 0)
     let expected = [1u32, 2, 4, 5, 6, 7, 11, 15, 16, 17]
     assert count == 10
     for i in 0..10 {
