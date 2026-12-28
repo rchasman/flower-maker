@@ -113,6 +113,34 @@ describe("inheritedMeta", () => {
     expect(inheritedMeta("3", bySession)?.name).toBe("silk");
   });
 
+  test("session counts select the larger archived parent after pruning", () => {
+    const pruned = new Map(bySession);
+    pruned.set("1", [dressed("silk")]);
+    pruned.set("2", [dressed("glass")]);
+    const counts = new Map([
+      ["1", 5],
+      ["2", 2],
+    ]);
+    expect(inheritedMeta("3", pruned, counts)?.name).toBe("silk");
+  });
+
+  test("a chained merge inherits through a pruned parent's lineage", () => {
+    const rows = new Map([
+      ["1", [dressed("silk")]],
+      ["2", [dressed("glass")]],
+      ["3", [row("lineage", "", "merge:1+2")]],
+      ["4", [dressed("stone")]],
+      ["5", [row("constituent:0", "iris", "merge:3+4")]],
+    ]);
+    const counts = new Map([
+      ["1", 2],
+      ["2", 3],
+      ["3", 5],
+      ["4", 4],
+    ]);
+    expect(inheritedMeta("5", rows, counts)?.name).toBe("glass");
+  });
+
   test("a merge inherits the design but not the parent's stem indices", () => {
     const design: CompositionPlan = {
       style: "fan",

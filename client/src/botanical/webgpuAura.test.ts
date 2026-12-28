@@ -10,6 +10,14 @@ import { LIGHT_MODES, packLightUniform, type LightMode } from "./lighting.ts";
 import { buildGpuMarks, buildMarks, unpackMarks } from "./marks.ts";
 import { expandInstances, type Instance } from "./placement.ts";
 import { PlateCache } from "./plates.ts";
+import {
+  LIGHT_INKS,
+  MARK_GROUND,
+  MARK_YIELD_AURA,
+  PEARLS,
+  PLANT_KEY,
+  PLANT_WORDS,
+} from "./pressConstants.ts";
 import type { PressFrame } from "./press.ts";
 import { parsePlantTraits } from "./traits.ts";
 import { createHeadlessWebGpuPress } from "./webgpuPress.ts";
@@ -158,8 +166,8 @@ checks.set(
       gustBursts: [{ x: 100, y: 100, seed: 99, color: 0xffabcdef, age: 0.25 }],
     }).postMarks;
     assert.ok(gusts.count > 0);
-    const yieldBit = gusts.words[0]! & 0x40000000;
-    assert.equal(yieldBit, 0x40000000);
+    const yieldBit = gusts.words[0]! & MARK_YIELD_AURA;
+    assert.equal(yieldBit, MARK_YIELD_AURA);
     assert.ok(unpackMarks(gusts).every(mark => mark.index < ground.length));
     let fallbacks = 0;
     const fallbackMarks = () => {
@@ -331,6 +339,81 @@ checks.set(
 // the actual press and its raw WGSL in memory, with no second renderer or mocks.
 if (typeof Bun !== "undefined") {
   const { test, expect } = await import("bun:test");
+  test("press ABI, light inks and pearls match TypeScript, WGSL and Blood", () => {
+    const source = (path: string) =>
+      readFileSync(resolve(import.meta.dir, path), "utf8")
+        .replace(/\/\/.*$/gm, "")
+        .replace(/[ \t]+/g, " ");
+    const shader = source("shaders/press.wgsl");
+    const compose = source("../../../blood/botanical/src/compose.blood");
+    const ink = source("../../../blood/botanical/src/ink.blood");
+    const marks = source("../../../blood/botanical/src/marks.blood");
+
+    function capture(text: string, pattern: RegExp) {
+      const value = pattern.exec(text)?.[1];
+      assert.ok(value, `Missing press value: ${pattern}`);
+      return value;
+    }
+    function constant(text: string, name: string) {
+      const pattern = new RegExp(
+        `^\\s*(?:priv\\s+)?const\\s+${name}\\s*(?::\\s*u32)?\\s*=\\s*(0x[\\da-f]+|\\d+)u?;?\\s*$`,
+        "m",
+      );
+      return Number(capture(text, pattern));
+    }
+    const abi = { PLANT_WORDS, PLANT_KEY, MARK_GROUND, MARK_YIELD_AURA };
+    for (const [name, value] of Object.entries({ ...abi, ...LIGHT_INKS })) {
+      assert.equal(constant(shader, name), value, `press.wgsl: ${name}`);
+    }
+    assert.deepEqual(
+      {
+        PLANT_WORDS: Number(
+          capture(compose, /let k = instance\.to_u64\(\)\s*\*\s*(\d+)\s*$/m),
+        ),
+        PLANT_KEY: constant(compose, "PLANT_KEY"),
+        MARK_GROUND: constant(marks, "MARK_GROUND"),
+        MARK_YIELD_AURA: constant(marks, "MARK_LIT"),
+      },
+      abi,
+    );
+    // The shadow pass indexes the draw list separately from press_plant.
+    assert.equal(
+      Number(capture(compose, /draw\[instance\.to_u64\(\)\s*\*\s*(\d+)\s*\+/)),
+      PLANT_WORDS,
+      "compose_shadow plant stride",
+    );
+    // Blood names two colors differently and inlines three at their use sites.
+    const inlineInk = (pattern: RegExp) => Number(capture(ink, pattern));
+    assert.deepEqual(
+      {
+        GOLD: constant(ink, "GOLD"),
+        AMBER: inlineInk(
+          /if grain\s*<\s*48\s*\{\s*GOLD\s*\}\s*else\s*\{\s*(0x[\da-f]+)\s*\}/,
+        ),
+        SCARLET: constant(ink, "CORAL"),
+        MOON: inlineInk(
+          /let ink\s*=\s*if rim [^{]+\{\s*(0x[\da-f]+)\s*\}\s*else\s*\{\s*MOON\s*\}/,
+        ),
+        INDIGO: constant(ink, "MOON"),
+        NIGHT: inlineInk(/mix_ink\(c,\s*(0x[\da-f]+),\s*144\),\s*MOON/),
+      },
+      LIGHT_INKS,
+    );
+    const pearls = (values: string) =>
+      values
+        .split(",")
+        .map(value => Number(value.trim().replace(/u(32)?$/, "")));
+    assert.deepEqual(
+      pearls(
+        capture(shader, /const PEARLS\s*=\s*array<u32,\s*4>\s*\(([^)]+)\)/),
+      ),
+      PEARLS,
+    );
+    assert.deepEqual(
+      pearls(capture(compose, /let pearls\s*=\s*\[([^\]]+)\]/)),
+      PEARLS,
+    );
+  });
   const adapter = await create([]).requestAdapter();
   const bundle = await Bun.build({
     entrypoints: [import.meta.path],

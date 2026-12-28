@@ -12,6 +12,7 @@ import { isVariant } from "./types.ts";
 import {
   arrangementFlowers,
   containerForCount,
+  flowerCountEntry,
   inheritedMeta,
   levelForCount,
   overridesBySession,
@@ -152,6 +153,8 @@ export function wireToWasm(
   const specOf = (sid: bigint): string | undefined =>
     conn.db.flowerSpec.sessionId.find(sid)?.spec;
   const { flowerSession, flowerSpec, partOverride } = conn.db;
+  const sessions = [...flowerSession.iter()];
+  const flowerCounts = new Map(sessions.map(flowerCountEntry));
   // Keep archived parents available for inherited looks. Only override deletes
   // remove rows, not session status changes or session deletes.
   const bySession = new Map<string, Map<bigint | string, FlowerPartOverride>>();
@@ -185,7 +188,7 @@ export function wireToWasm(
     canvas.setArrangement(
       Number(sid),
       arrangementFlowers(source.get(id) ?? []),
-      inheritedMeta(id, source),
+      inheritedMeta(id, source, flowerCounts),
     );
   };
   const place = (session: FlowerSession, spec: string) => {
@@ -195,7 +198,7 @@ export function wireToWasm(
   };
 
   // Seed existing sessions owned by the current user
-  const existing = [...conn.db.flowerSession.iter()].filter(isShown);
+  const existing = sessions.filter(isShown);
   existing.forEach((session, i) => {
     pushArrangement(session.id);
     const spec = specOf(session.id);
@@ -205,6 +208,7 @@ export function wireToWasm(
   });
 
   const onInsert = (_ctx: unknown, session: FlowerSession) => {
+    flowerCounts.set(...flowerCountEntry(session));
     if (!isShown(session)) return;
     // Inherit from the whole transaction, but only consume this session's
     // callbacks. Other sessions still need to draw their pending changes.
@@ -217,6 +221,7 @@ export function wireToWasm(
     place(session, specOf(session.id) || "name: Sprout\n");
   };
   const onUpdate = (_ctx: unknown, old: FlowerSession, next: FlowerSession) => {
+    flowerCounts.set(...flowerCountEntry(next));
     if (isVariant(next.status, "Complete")) {
       sim.wilt_flower(next.id);
       return;
@@ -226,7 +231,11 @@ export function wireToWasm(
     const [x, y] = resolvePosition(next, 0, 1);
     sim.set_body_position(next.id, x, y);
   };
-  const onDelete = sessionDeleteHandler(sim, canvas);
+  const deleteSession = sessionDeleteHandler(sim, canvas);
+  const onDelete = (ctx: unknown, session: FlowerSession) => {
+    flowerCounts.delete(String(session.id));
+    deleteSession(ctx, session);
+  };
 
   const onSpec = (_ctx: unknown, spec: FlowerSpec) => {
     const session = conn.db.flowerSession.id.find(spec.sessionId);
@@ -235,9 +244,21 @@ export function wireToWasm(
   };
   const onSpecUpdate = (ctx: unknown, _old: FlowerSpec, next: FlowerSpec) =>
     onSpec(ctx, next);
-  const refresh = (sid: bigint) => {
-    // Cascading deletes must not strip a bouquet before its session snapshot.
-    if (flowerSession.id.find(sid)) pushArrangement(sid);
+  const refresh = (row: FlowerPartOverride) => {
+    const sid = row.sessionId;
+    // Preserve the last drawn bouquet while a deleted or archived plant wilts.
+    const session = flowerSession.id.find(sid);
+    if (!session) return;
+    if (isVariant(session.status, "Complete")) {
+      // A late AI look can still be inherited by a visible descendant.
+      if (row.partPath === "arrangement") {
+        for (const child of flowerSession.iter()) {
+          if (isShown(child)) pushArrangement(child.id);
+        }
+      }
+      return;
+    }
+    pushArrangement(sid);
   };
   const remove = (row: FlowerPartOverride) => {
     const id = String(row.sessionId);
@@ -258,10 +279,10 @@ export function wireToWasm(
     return true;
   };
   const onOverride = (_ctx: unknown, row: FlowerPartOverride) => {
-    if (store(row)) refresh(row.sessionId);
+    if (store(row)) refresh(row);
   };
   const onOverrideDelete = (_ctx: unknown, row: FlowerPartOverride) => {
-    if (remove(row)) refresh(row.sessionId);
+    if (remove(row)) refresh(row);
   };
   const onOverrideUpdate = (
     ctx: unknown,

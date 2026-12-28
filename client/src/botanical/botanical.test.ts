@@ -20,6 +20,7 @@ import {
   materialAt,
   pickInstance,
   preparePlacement,
+  preparePlacementProgressive,
   updatePreparedTransform,
   texelAt,
 } from "./placement.ts";
@@ -344,6 +345,63 @@ function installation(count: number, type: StructureType) {
 
 const structures: StructureType[] = ["trough", "parterre", "fountain", "arch"];
 const tiers: StemTier[] = ["back", "middle", "front"];
+
+test("progressive installation keeps every stem visible while baking ten per frame", () => {
+  // Hold the active installation, but not both generations of plates.
+  const cache = new PlateCache(70);
+  const parent = preparePlacement(installation(49, "arch"), cache);
+  const fallback = new Map(parent.instances.slice(1, -1).map(p => [p.seed, p]));
+  const composition: CompositionPlan = {
+    style: "fan",
+    height_arc: "even",
+    asymmetry: 0,
+    placements: [
+      { index: 27, tier: "front", x: 0.1, lean: 2, height: 1 },
+      { index: 49, tier: "front", x: 0, lean: 0, height: 1 },
+    ],
+  };
+  const item = { ...installation(50, "arch"), composition, scale: 0.93 };
+  const expected = preparePlacement(item, new PlateCache());
+  expect(expected.instances.at(-2)?.seed).toBe(49);
+  for (let frame = 0; frame < 5; frame++) {
+    const before = cache.plates.length + cache.evictions;
+    const budget = { remaining: 10 };
+    const { prepared, complete } = preparePlacementProgressive(
+      item,
+      cache,
+      budget,
+      fallback,
+    );
+    const baked =
+      cache.plates.length + cache.evictions - before - (frame === 0 ? 2 : 0);
+    expect(baked).toBeLessThanOrEqual(10);
+    expect(budget.remaining).toBe(10 - baked);
+    expect(prepared.instances).toHaveLength(52);
+    expect(prepared.instances.every(p => cache.isResident(p))).toBeTrue();
+    if (frame === 0) {
+      expect(complete).toBeFalse();
+      expect(prepared.instances.at(-2)?.plate).toEqual(
+        expected.instances.at(-2)?.plate,
+      );
+      expect(
+        prepared.instances.some(p => fallback.get(p.seed)?.plate === p.plate),
+      ).toBeTrue();
+    }
+    if (!complete) {
+      for (const stem of prepared.instances.slice(1, -1))
+        fallback.set(stem.seed, stem);
+      continue;
+    }
+    for (const [i, instance] of prepared.instances.entries()) {
+      expect(instance).toEqual({
+        ...expected.instances[i]!,
+        tile: instance.tile,
+      });
+    }
+    return;
+  }
+  throw new Error("Installation did not converge within five frames");
+});
 
 test("prepared transforms match fresh expansion without touching plate storage", () => {
   for (const item of [

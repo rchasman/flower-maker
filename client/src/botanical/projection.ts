@@ -4,8 +4,7 @@ import { noiseByte } from "./noise.ts";
 import { clamp } from "./raster.ts";
 export const MAX_EMITTERS = 8;
 export const EMITTER_WORDS = 8 + MAX_EMITTERS * 8;
-// Low nine bits mark full coverage, the next nine mark at least half.
-export const PLANT_KEY = 1 << 18;
+export { PLANT_KEY } from "./pressConstants.ts";
 export function castLevel(key: number, bit: number) {
   return ((key >> bit) & 1) + ((key >> (bit + 9)) & 1);
 }

@@ -193,7 +193,10 @@ describe("garden bed positions", () => {
 
 type TestOverride = Omit<FlowerPartOverride, "id"> & { id?: bigint };
 
-function wireMerge(rows: TestOverride[] = []) {
+function wireMerge(
+  rows: TestOverride[] = [],
+  archived: Pick<FlowerSession, "id" | "flowerCount">[] = [],
+) {
   const session: FlowerSession = {
     id: 3n,
     owner: new Identity(1n),
@@ -206,6 +209,15 @@ function wireMerge(rows: TestOverride[] = []) {
     generation: 1,
     status: { tag: "Designing" },
   };
+  const sessions = new Map<bigint, FlowerSession>();
+  for (const parent of archived) {
+    sessions.set(parent.id, {
+      ...session,
+      ...parent,
+      status: { tag: "Complete" },
+    });
+  }
+  let update: (ctx: unknown, old: FlowerSession, next: FlowerSession) => void;
   let scans = 0;
   let insert: (ctx: unknown, session: FlowerSession) => void;
   let add: (ctx: unknown, row: TestOverride) => void;
@@ -220,8 +232,11 @@ function wireMerge(rows: TestOverride[] = []) {
   const db = {
     flowerSession: {
       ...table,
-      iter: () => [],
-      id: { find: () => session },
+      iter: () => sessions.values(),
+      id: { find: (id: bigint) => sessions.get(id) },
+      onUpdate(handler: typeof update) {
+        update = handler;
+      },
       onInsert(handler: typeof insert) {
         insert = handler;
       },
@@ -241,7 +256,12 @@ function wireMerge(rows: TestOverride[] = []) {
       },
     },
   };
-  const sim = { set_bed() {}, flower_count: () => 0, upsert_flower() {} };
+  const sim = {
+    set_bed() {},
+    flower_count: () => 0,
+    upsert_flower() {},
+    wilt_flower() {},
+  };
   const draws: Parameters<CanvasEvents["setArrangement"]>[] = [];
   const canvas: CanvasEvents = {
     setArrangement: (...args) => draws.push(args),
@@ -255,7 +275,16 @@ function wireMerge(rows: TestOverride[] = []) {
     session,
     draws,
     scans: () => scans,
-    insert: (next: FlowerSession) => insert(null, next),
+    sessions,
+    insert: (next: FlowerSession) => {
+      sessions.set(next.id, next);
+      insert(null, next);
+    },
+    archive: (old: FlowerSession) => {
+      const next: FlowerSession = { ...old, status: { tag: "Complete" } };
+      sessions.set(next.id, next);
+      update(null, old, next);
+    },
     add: (row: TestOverride) => add(null, row),
     remove: (row: TestOverride) => remove(null, row),
     close: () => {
@@ -265,9 +294,91 @@ function wireMerge(rows: TestOverride[] = []) {
   };
 }
 
+test("pruning an archived bouquet does not strip its stems while it wilts", () => {
+  const stems = ["Iris", "Rose"].map((name, i) => ({
+    createdAt: new Timestamp(0n),
+    sessionId: 3n,
+    partPath: `constituent:${i}`,
+    overrideJson: `name: ${name}`,
+    forkedFrom: "merge:1+2",
+  }));
+  const { session, draws, insert, archive, remove, close } = wireMerge(stems);
+  try {
+    insert(session);
+    expect(draws[0]?.[1]).toHaveLength(2);
+    archive(session);
+    for (const stem of stems.splice(0)) remove(stem);
+    expect(draws).toHaveLength(1);
+  } finally {
+    close();
+  }
+});
+
+test("late metadata for an archived parent redraws its shown child", () => {
+  const stem = {
+    createdAt: new Timestamp(0n),
+    sessionId: 3n,
+    partPath: "constituent:0",
+    overrideJson: "name: Iris",
+    forkedFrom: "merge:1+2",
+  };
+  const { session, draws, insert, add, close } = wireMerge(
+    [stem],
+    [{ id: 1n, flowerCount: 2 }],
+  );
+  try {
+    insert(session);
+    expect(draws[0]?.[2]).toBeNull();
+    add({
+      ...stem,
+      sessionId: 1n,
+      partPath: "arrangement",
+      overrideJson: "name: Late look",
+      forkedFrom: "merge:4+5",
+    });
+    expect(draws.map(([id, , meta]) => [id, meta?.name])).toEqual([
+      [3, undefined],
+      [3, "Late look"],
+    ]);
+  } finally {
+    close();
+  }
+});
+
+test("a child inherits the larger archived parent's look after pruning", () => {
+  const look = {
+    createdAt: new Timestamp(0n),
+    partPath: "arrangement",
+    forkedFrom: "",
+  };
+  const { session, draws, insert, close } = wireMerge(
+    [
+      { ...look, sessionId: 1n, overrideJson: "name: Small" },
+      { ...look, sessionId: 2n, overrideJson: "name: Large" },
+      {
+        ...look,
+        sessionId: 3n,
+        partPath: "constituent:0",
+        overrideJson: "name: Iris",
+        forkedFrom: "merge:1+2",
+      },
+    ],
+    [
+      { id: 1n, flowerCount: 20 },
+      { id: 2n, flowerCount: 80 },
+    ],
+  );
+  try {
+    insert(session);
+    expect(draws[0]![2]?.name).toBe("Large");
+  } finally {
+    close();
+  }
+});
+
 test("a child inherits its same-batch parent's adornment before parent callbacks", () => {
   const rows: TestOverride[] = [];
-  const { session, draws, insert, add, close } = wireMerge(rows);
+  const { session, sessions, draws, insert, add, close } = wireMerge(rows);
   const parent = { ...session, id: 1n };
   const look = {
     id: 1n,
@@ -286,6 +397,7 @@ test("a child inherits its same-batch parent's adornment before parent callbacks
     forkedFrom: "merge:1+2",
   };
   try {
+    sessions.set(parent.id, parent);
     rows.push(look, stem);
     insert(session);
     expect(draws).toHaveLength(1);
@@ -302,7 +414,8 @@ test("a child inherits its same-batch parent's adornment before parent callbacks
 });
 
 test("deleting an old id-less override keeps its replacement at the same path", () => {
-  const { session, draws, add, remove, close } = wireMerge();
+  const { session, sessions, draws, add, remove, close } = wireMerge();
+  sessions.set(session.id, session);
   const old = {
     sessionId: session.id,
     createdAt: session.createdAt,

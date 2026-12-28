@@ -22,6 +22,8 @@ struct Light {
 @group(0) @binding(11) var<uniform> emitters: array<vec4i, 18>;
 const PLANT_KEY = 262144u;
 const PLANT_WORDS = 20;
+const MARK_GROUND = 0x80000000u;
+const MARK_YIELD_AURA = 0x40000000u;
 fn ew(k: i32) -> i32 { return emitters[k >> 2u][k & 3]; }
 fn plantAt(index: u32) -> Plant {
     let k = i32(index)*PLANT_WORDS;
@@ -87,7 +89,7 @@ fn splat(@builtin(global_invocation_id) id: vec3u) {
     atomicMax(&visibility[u32(pixel.y)*view.x+u32(pixel.x)], id.z+PLANT_KEY);
 }
 
-// Packed RGBA inks and Q10 tone deltas mirror lighting.ts.
+// Packed inks mirror LIGHT_INKS in pressConstants.ts.
 const GOLD = 0xff7ae4ffu;
 const AMBER = 0xff2eabe9u;
 const SCARLET = 0xff3653f0u;
@@ -339,9 +341,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
 fn stampMarks(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= view.z { return; }
     let mark = marks[id.x];
-    let index = mark.x & 0x7fffffffu;
+    let index = mark.x & ~MARK_GROUND;
     if index >= view.x * view.y { return; }
-    if (mark.x >> 31u) != 0u && atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
+    if (mark.x & MARK_GROUND) != 0u && atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
     textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
 }
 
@@ -589,9 +591,9 @@ fn splatAura(@builtin(global_invocation_id) id: vec3u) {
 fn stampPreMarks(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= view.z { return; }
     let mark = marks[id.x];
-    let index = mark.x & 0x3fffffffu;
+    let index = mark.x & ~(MARK_GROUND | MARK_YIELD_AURA);
     if index >= view.x*view.y { return; }
-    let behind = (mark.x >> 31u) != 0u;
+    let behind = (mark.x & MARK_GROUND) != 0u;
     atomicStore(&auraVis[index],select(0xffffffffu,1u,behind));
     if behind && atomicLoad(&visibility[index]) >= PLANT_KEY { return; }
     textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
@@ -613,10 +615,10 @@ fn stampAura(@builtin(global_invocation_id) id: vec3u) {
 fn stampPostMarks(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= view.z { return; }
     let mark = marks[id.x];
-    let index = mark.x & 0x3fffffffu;
+    let index = mark.x & ~(MARK_GROUND | MARK_YIELD_AURA);
     if index >= view.x*view.y { return; }
     let prior = atomicLoad(&auraVis[index]);
-    if (mark.x & 0x40000000u) != 0u && prior != 0u { return; }
-    if (mark.x >> 31u) != 0u && (prior == 0xffffffffu || atomicLoad(&visibility[index]) >= PLANT_KEY) { return; }
+    if (mark.x & MARK_YIELD_AURA) != 0u && prior != 0u { return; }
+    if (mark.x & MARK_GROUND) != 0u && (prior == 0xffffffffu || atomicLoad(&visibility[index]) >= PLANT_KEY) { return; }
     textureStore(resolved,vec2i(i32(index%view.x),i32(index/view.x)),unpack4x8unorm(mark.y));
 }

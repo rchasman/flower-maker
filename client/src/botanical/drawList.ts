@@ -3,11 +3,12 @@ import { ROOT_X, ROOT_Y } from "./bake.ts";
 import { plantEffects } from "./canvasPress.ts";
 import type { Instance } from "./placement.ts";
 import type { PressFrame } from "./press.ts";
+import { PLANT_WORDS } from "./pressConstants.ts";
 import { swayOffset } from "./wind.ts";
 
+export { PLANT_WORDS };
+
 // Plant headers precede all column indices and interleaved (row, sway) pairs.
-// Word offsets are shared by press.wgsl and the Blood compositor.
-export const PLANT_WORDS = 20;
 let bounds = new Int32Array(0);
 
 export function packDrawList(

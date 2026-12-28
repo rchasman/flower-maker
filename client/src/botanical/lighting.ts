@@ -1,3 +1,5 @@
+export { LIGHT_INKS } from "./pressConstants.ts";
+
 export type LightMode =
   | "archival"
   | "backlight"

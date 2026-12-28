@@ -26,13 +26,14 @@ import {
   isPreparedResident,
   pickSingleInstance,
   preparePlacement,
+  preparePlacementProgressive,
   updatePreparedTransform,
   roundFoot,
   type PreparedPlacement,
   type Instance,
   type Placement,
 } from "../botanical/placement.ts";
-import { PlateCache } from "../botanical/plates.ts";
+import { PlateCache, type SlottedPlate } from "../botanical/plates.ts";
 import type { Press, PressFrame, PressView } from "../botanical/press.ts";
 import {
   atOnto,
@@ -149,6 +150,7 @@ function petalColor(traits: PlantTraits) {
 
 function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   const cache = new PlateCache();
+  const recentStemPlates = new Map<number, SlottedPlate>();
   const ecology = new GardenEcology();
   const debris: Debris[] = [];
   const plants = new Map<number, Plant>();
@@ -172,6 +174,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   let backgroundTap:
     | { pointer: number; x: number; y: number; dragThreshold: number }
     | undefined;
+  let dirty = true,
+    lastReduced = reduced.matches,
+    lastProps = props();
   let revision = 0,
     orderDirty = true,
     lastEvictions = 0,
@@ -255,7 +260,16 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           existing = plants.get(sid);
         if (dying.has(sid)) continue;
         if (existing) {
-          Object.assign(existing.foot, f);
+          const { x, y, scale, alpha } = existing.foot;
+          if (
+            x !== f.x ||
+            y !== f.y ||
+            scale !== f.scale ||
+            alpha !== f.alpha
+          ) {
+            Object.assign(existing.foot, f);
+            dirty = true;
+          }
           existing.seen = revision;
           continue;
         }
@@ -297,6 +311,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       }
     },
     setOntogeny(next) {
+      dirty = true;
       targets = next;
       for (const sid of targets.keys()) {
         const p = plants.get(sid);
@@ -304,6 +319,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       }
     },
     setGrowthMeta(meta) {
+      dirty = true;
       growthMeta = new Map(meta);
     },
     setSpecMap(next) {
@@ -323,6 +339,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           p.plateDirty = true;
         } else pending.add(p);
       }
+      dirty = true;
       specs = new Map(next);
     },
     setArrangement(sid, flowers, meta) {
@@ -342,6 +359,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
             JSON.stringify(previous.composition))
       )
         return;
+      dirty = true;
       if (group) arrangements.set(sid, group);
       else arrangements.delete(sid);
       const p = plants.get(sid);
@@ -402,9 +420,30 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     plant.transformDirty = true;
   }
 
-  function rebuild(plant: MountedPlacement) {
-    plant.prepared = preparePlacement(plant.placement, cache);
-    plant.plateDirty = false;
+  function rebuild(plant: MountedPlacement, budget: { remaining: number }) {
+    const item = plant.placement;
+    if ((item.constituents?.length ?? 0) >= 16) {
+      const { prepared, complete } = preparePlacementProgressive(
+        item,
+        cache,
+        budget,
+        // Overflow frames need exact local plates: the atlas cannot retain
+        // enough hits to make progress across successive frames.
+        overflow ? undefined : recentStemPlates,
+      );
+      plant.prepared = prepared;
+      plant.plateDirty = !complete;
+    } else {
+      plant.prepared = preparePlacement(item, cache);
+      plant.plateDirty = false;
+    }
+    if (!dying.has(Number(item.id))) {
+      for (const { part, seed, tile, plate } of plant.prepared.instances) {
+        if (part !== "rear" && part !== "front") continue;
+        recentStemPlates.delete(seed);
+        recentStemPlates.set(seed, { tile, plate });
+      }
+    }
     plant.transformDirty = false;
     orderDirty = true;
   }
@@ -445,10 +484,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       );
       if (overflow) orderDirty = true;
     }
+    const bakeBudget = { remaining: 10 };
     let rebuilt = false;
     for (const plant of ordered) {
       if (plant.plateDirty || !plant.prepared) {
-        rebuild(plant);
+        rebuild(plant, bakeBudget);
         rebuilt = true;
       } else if (plant.transformDirty) {
         const { x, y, growth = 1, alpha = 1 } = plant.placement;
@@ -456,22 +496,21 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         plant.transformDirty = false;
       }
     }
-    // A new plate can retire a previously unchanged plant's slot. When the
-    // active set fits, each repair moves its keys to the LRU tail, so those
-    // keys cannot be evicted again during this refresh. In an oversized frame
-    // retain evicted plates locally instead of cycling through the atlas.
+    // Exact bakes can turn shared fallbacks into distinct plates. Recheck
+    // capacity each pass and leave any remaining overflow local to this frame.
     if (lastEvictions !== cache.evictions || (overflow && orderDirty)) {
-      const fits = activePlatesFit(count);
+      let pass = 0;
       do {
+        const fits = activePlatesFit(count);
         lastEvictions = cache.evictions;
         for (const plant of ordered) {
           if (isPreparedResident(plant.prepared!, cache)) continue;
           orderDirty = true;
           if (!fits) continue;
-          rebuild(plant);
+          rebuild(plant, bakeBudget);
           rebuilt = true;
         }
-      } while (lastEvictions !== cache.evictions);
+      } while (++pass < 2 && lastEvictions !== cache.evictions);
     }
     if (!orderDirty) return;
     instances.length = amplitudes.length = 0;
@@ -488,11 +527,21 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         amplitudes.push(prepared.amplitudes[i]!);
       }
     }
-    if (rebuilt) cache.uploadDirty(press);
-    orderDirty = false;
+    if (rebuilt) {
+      for (const [seed, stem] of recentStemPlates)
+        if (!cache.isResident(stem)) recentStemPlates.delete(seed);
+      cache.uploadDirty(press);
+    }
+    const limit = Math.max(512, instances.length);
+    while (recentStemPlates.size > limit)
+      recentStemPlates.delete(recentStemPlates.keys().next().value!);
+    orderDirty = ordered.some(plant => plant.plateDirty);
   }
 
   function draw(now: number) {
+    lastProps = props();
+    lastReduced = reduced.matches;
+    dirty = now - shakeStart < SHAKE_DURATION;
     liveInstances.length = bloomBursts.length = gustBursts.length = 0;
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
@@ -556,6 +605,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       }
       if (!reduced.matches && previous < 0.99 && plant.onto >= 0.99)
         plant.bloomStart = now;
+      // Keep easing between bucket changes, including the streaming creep.
+      if (plant.onto !== previous || plant.onto < goal) dirty = true;
       if (Math.round(plant.onto * 128) !== plant.bucket) pending.add(plant);
     }
     // FIFO keeps later stems moving even when the first four stream continuously.
@@ -601,6 +652,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       const burst =
         !reduced.matches && age < 1 ? 0.45 * Math.sin(Math.PI * age) ** 2 : 0;
       p.glow = Math.max(burst, (glowUntil - now) / MERGE_GLOW_DURATION);
+      // Draw once more after expiration to clear the final glow or burst.
+      if (age < 1 || now < glowUntil || now - plant.gustStart < GUST_DURATION)
+        dirty = true;
     }
     if (reduced.matches && debris.length > 0) debris.length = 0;
     stepDebris(debris, time);
@@ -829,6 +883,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     next.draw(frame);
     old.canvas.replaceWith(next.canvas);
     press = next;
+    dirty = true;
     old.destroy();
   }
   async function upgrade(retry: boolean) {
@@ -898,6 +953,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   function down(e: PointerEvent) {
     if (!e.isPrimary) return;
     if (drag || backgroundTap || e.button !== 0) return;
+    dirty = true;
     pendingSweep = undefined;
     pointer = position(e);
     const { x, y } = pointer;
@@ -927,10 +983,12 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     e.preventDefault();
   }
   function leave() {
+    dirty = true;
     pointer = undefined;
   }
   function move(e: PointerEvent) {
     if (!e.isPrimary) return;
+    dirty = true;
     const previous = pointer;
     pointer = position(e);
     const { x, y } = pointer;
@@ -963,6 +1021,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     props().onFlowerDrag?.(drag.sid, foot.x, foot.y);
   }
   function up(e: PointerEvent) {
+    dirty = true;
     if (backgroundTap?.pointer === e.pointerId) {
       const tap = backgroundTap;
       backgroundTap = undefined;
@@ -1033,10 +1092,16 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     animation = requestAnimationFrame(tick);
     if (dpr !== window.devicePixelRatio) resize();
     else if (
+      dirty ||
       orderDirty ||
-      plants.size ||
+      pending.size > 0 ||
+      drag?.started ||
+      pendingSweep ||
+      lastProps !== props() ||
+      lastReduced !== reduced.matches ||
+      // Ecology needs time to spawn critters even when the wind is still.
+      (!reduced.matches && (plants.size > 0 || ecology.active)) ||
       dying.size > 0 ||
-      ecology.active ||
       debris.length > 0 ||
       labels.size > 0 ||
       effects.length ||
