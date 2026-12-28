@@ -49,14 +49,13 @@ function numeric(value: unknown, fallback: number) {
 
 export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
   const mem = blood.memory;
-  const bodiesBuf = mem.buffer();
   const renderOutBuf = mem.buffer();
   const bedBuf = mem.buffer();
   const paramsOutBuf = mem.buffer();
   const bedPtr = bedBuf(4 * 4);
   const paramsPtr = paramsOutBuf(2 * 4);
   let capacity = 64;
-  let bodiesPtr = bodiesBuf(capacity * SIM_BODY_STRIDE * 4);
+  let bodiesPtr = mem.alloc(capacity * SIM_BODY_STRIDE * 4);
   let renderPtr = 0;
   let renderOutLength = 0;
   let hasBed = 0;
@@ -73,11 +72,19 @@ export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
 
   function addSlot(sid: bigint) {
     if (!freeSlots.length && highWater === capacity) {
-      // buffer() releases the old allocation, so snapshot before resizing.
-      const saved = bodies().slice();
-      bodiesPtr = bodiesBuf(capacity * 2 * SIM_BODY_STRIDE * 4);
+      const oldPtr = bodiesPtr;
+      const oldBytes = capacity * SIM_BODY_STRIDE * 4;
+      const next = mem.alloc(oldBytes * 2);
+      // Allocation can grow WASM memory. Reacquire both views after it succeeds.
+      try {
+        mem.f32(next, capacity * SIM_BODY_STRIDE).set(bodies());
+      } catch (error) {
+        mem.free(next, oldBytes * 2);
+        throw error;
+      }
+      bodiesPtr = next;
       capacity *= 2;
-      bodies().set(saved);
+      mem.free(oldPtr, oldBytes);
     }
     const slot = freeSlots.pop() ?? highWater++;
     sids[slot] = sid;
@@ -123,6 +130,7 @@ export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
 
   return {
     upsert_flower(sid, yaml, x, y) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const spec = parseSpec(yaml);
       if (!spec) return;
       const slot = sidToSlot.get(sid) ?? addSlot(sid);
@@ -160,11 +168,14 @@ export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
       data[offset + 8] = Number(held || data[offset + 6] === WILTING);
     },
     set_body_position(sid, x, y) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const slot = sidToSlot.get(sid);
       if (slot !== undefined) move(slot, x, y);
     },
     set_bed(left, top, right, bottom) {
-      mem.f32(bedPtr, 4).set([left, top, right, bottom]);
+      const bounds = [left, top, right, bottom];
+      if (!bounds.every(Number.isFinite)) return;
+      mem.f32(bedPtr, 4).set(bounds);
       hasBed = 1;
     },
     tick(dt) {
@@ -174,7 +185,7 @@ export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
         bodiesPtr,
         highWater * SIM_BODY_STRIDE,
         highWater,
-        dt,
+        numeric(dt, 0),
         bedPtr,
         4,
         hasBed,
