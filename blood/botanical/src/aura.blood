@@ -38,7 +38,8 @@ priv fn grid_mix(grid: [f32], l: u64, r: u64, u: f64) -> f64 {
 }
 
 // cfg = [left, top, width, height, H=1.5R, spread=.34R, curl=1, speed, dir,
-//        crownY=crown.maxY, crownBottom=crown.maxY+R, T=(bucket-phase)/15].
+//        crownY=crown.maxY, crownBottom=crown.maxY+R, T=(bucket-phase)/15, reuse_gap?].
+// Reuse the fourth lane only while the silhouette and grid geometry are unchanged.
 // Returns cells, not floats. Each downstream row is complete before it is read.
 pub fn aura_heat_grid(dist: [u16], noise: [u8], cfg: [f64], mut grid: [f32]) -> u32 {
     let width = cfg[2].to_i32()
@@ -46,6 +47,7 @@ pub fn aura_heat_grid(dist: [u16], noise: [u8], cfg: [f64], mut grid: [f32]) -> 
     let h = cfg[4]
     let dir = cfg[8].to_i32()
     let time = cfg[11] * cfg[7]
+    let reuse_gap = cfg.len() > 12 && cfg[12] != 0.0
     for row in 0..height.to_u64() {
         let j = if dir > 0 { height - 1 - row.to_i32() } else { row.to_i32() }
         let y = cfg[1] + 2.0 * j.to_f64()
@@ -56,12 +58,12 @@ pub fn aura_heat_grid(dist: [u16], noise: [u8], cfg: [f64], mut grid: [f32]) -> 
             let k = 4 * (j.to_u64() * width.to_u64() + col)
             let x = cfg[0] + 2.0 * col.to_f64()
             // The JS gap plane rounds to f32 before the march uses it.
-            let gap = dist_at(dist, x, y).to_f32()
+            if !reuse_gap { grid[k + 3] = dist_at(dist, x, y).to_f32() }
+            let gap = grid[k + 3]
             let d = gap.to_f64()
             grid[k] = 0.0
             grid[k + 1] = 0.0
             grid[k + 2] = 0.0
-            grid[k + 3] = gap
             if d >= h { continue }
             let local = 1.0 - d / cfg[5]
             if d > 0.0 && next_row >= 0 && next_row < height {

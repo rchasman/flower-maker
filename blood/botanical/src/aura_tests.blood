@@ -83,8 +83,30 @@ test "all 16 aura fields match TS dots, stay porous and fade before the box edge
         }
         let count = aura_stipple(cfg, rows, inks, noise, dist, grid, mut slots, mut marks, 0)
         check_stipple(slots, marks, count, expected[kind.to_u32()])
-        assert marks_finish([0i32], inks, 97, mut slots, mut marks, count) == count
+        assert marks_finish_v2([0i32], 97, mut slots, mut marks, count) == count
     }
+}
+
+test "reusing gaps across 15 Hz buckets matches a fresh heat grid exactly" {
+    let dist = [0u16; 82688]
+    let noise = [0u8; 4096]
+    aura_fixture(mut dist, mut noise)
+    let cfg = [37.0f64, 128.0, 45.0, 50.0, 36.0, 8.16, 1.0, 1.0, 1.0, 188.0, 212.0, 18.0 / 15.0, 0.0]
+    let cached = [0.0f32; 9000]
+    let fresh = [0.0f32; 9000]
+    assert aura_heat_grid(dist, noise, cfg, mut cached) == 2250
+    cfg[11] = 19.0 / 15.0
+    assert aura_heat_grid(dist, noise, cfg, mut fresh) == 2250
+    let changed = false
+    for k in 0..9000 {
+        if cached[k] != fresh[k] { changed = true }
+    }
+    assert changed
+    // Re-reading the distance field instead of the gap plane must fail parity.
+    for i in 0..82688 { dist[i] = 0 }
+    cfg[12] = 1.0
+    assert aura_heat_grid(dist, noise, cfg, mut cached) == 2250
+    for k in 0..9000 { assert cached[k] == fresh[k] }
 }
 
 test "plume heat follows the source upstream in two-pixel steps and fades to zero" {

@@ -1,7 +1,7 @@
 namespace botanical
 
 @export("bk_abi")
-pub fn bk_abi() -> u32 { 6u32 }
+pub fn bk_abi() -> u32 { 7u32 }
 
 @export("bk_mix_ink")
 pub fn bk_mix_ink(c: u32, ink: u32, a: u32) -> u32 {
@@ -29,8 +29,8 @@ pub fn bk_aura_stipple(cfg: [f64], rows: [i32], inks: [u32], noise: [u8], dist: 
 }
 
 @export("bk_marks_contact")
-pub fn bk_marks_contact(cfg: [i32], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
-    marks_contact(cfg, noise, palette, mut slots, mut marks, count)
+pub fn bk_marks_contact(cfg: [i32], radii: [f64], noise: [u8], palette: [u32], mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_contact_ellipse(cfg, radii, noise, palette, mut slots, mut marks, count)
 }
 
 @export("bk_marks_plot")
@@ -39,8 +39,18 @@ pub fn bk_marks_plot(stage: [i32], width: u32, height: u32, mut slots: [u32], mu
 }
 
 @export("bk_marks_finish")
-pub fn bk_marks_finish(light: [i32], palette: [u32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
-    marks_finish(light, palette, width, mut slots, mut marks, count)
+pub fn bk_marks_finish(light: [i32], width: u32, mut slots: [u32], mut marks: [u32], count: u32) -> u32 {
+    marks_finish_v2(light, width, mut slots, mut marks, count)
+}
+
+@export("bk_sim_body_params")
+pub fn bk_sim_body_params(thickness: f32, height: f32, head_count: u32, mut out: [f32]) -> u32 {
+    sim_body_params(thickness, height, head_count, mut out)
+}
+
+@export("bk_sim_step")
+pub fn bk_sim_step(mut bodies: [f32], count: u32, dt: f32, bed: [f32], has_bed: u32, mut render_out: [f32]) -> u32 {
+    sim_step(mut bodies, count, dt, bed, has_bed, mut render_out)
 }
 
 @export("bk_shadow")

@@ -1,0 +1,180 @@
+namespace botanical
+
+// A slot holds x, y, vx, vy, radius, mass, animation, progress, ghost, active.
+pub const SIM_BODY_STRIDE: u32 = 10
+priv const SIM_RENDER_STRIDE: u64 = 5
+priv const BLOOM_DURATION: f32 = 0.6f32
+priv const WILT_DURATION: f32 = 0.5f32
+priv const SETTLE_SCALE: f32 = 0.85f32
+
+pub fn sim_body_params(thickness: f32, height: f32, head_count: u32, mut out: [f32]) -> u32 {
+    if out.len() < 2 { return 0u32 }
+    let heavy = thickness > 0.4f32
+    let tall = height > 0.8f32
+    // Delicate by default, then sturdy, bushy or upright.
+    let radius = 20.0f64
+    let mass = 0.5f64
+    if heavy && tall {
+        radius = 39.0
+        mass = 2.0
+    } else if heavy {
+        radius = 43.0
+        mass = 1.5
+    } else if tall {
+        radius = 27.0
+        mass = 1.0
+    }
+    let extra = if head_count > 1 { (head_count - 1).to_f64() } else { 0.0 }
+    out[0] = (radius * (1.0 + 0.15 * extra).min(2.5)).to_f32()
+    out[1] = (mass * (1.0 + 0.1 * extra).min(3.0)).to_f32()
+    2u32
+}
+
+priv fn inverse_mass(mass: f32) -> f32 {
+    if mass > 0.0f32 { 1.0f32 / mass } else { 0.0f32 }
+}
+
+priv fn resolve_pair(mut bodies: [f32], first: u64, second: u64) {
+    let dx = bodies[second] - bodies[first]
+    let dy = bodies[second + 1] - bodies[first + 1]
+    let contact = bodies[first + 4] + bodies[second + 4]
+    let squared = dx * dx + dy * dy
+    if squared >= contact * contact { return }
+
+    let inv_first = inverse_mass(bodies[first + 5])
+    let inv_second = inverse_mass(bodies[second + 5])
+    let inv_sum = inv_first + inv_second
+    if inv_sum <= 0.0f32 { return }
+
+    let distance = 0.0f32
+    let nx = 0.0f32
+    let ny = 0.0f32
+    if squared > 0.00000001f32 {
+        distance = squared.sqrt()
+        nx = dx / distance
+        ny = dy / distance
+    } else {
+        // Coincident centers have no normal. Spread pairs by the golden angle.
+        let pair = (first + second) / SIM_BODY_STRIDE.to_u64()
+        let angle = pair.to_f64() * 2.399963229728653
+        nx = dsin(angle + 1.5707963267948966).to_f32()
+        ny = dsin(angle).to_f32()
+    }
+
+    let correction = (contact - distance) / inv_sum
+    bodies[first] = bodies[first] - nx * correction * inv_first
+    bodies[first + 1] = bodies[first + 1] - ny * correction * inv_first
+    bodies[second] = bodies[second] + nx * correction * inv_second
+    bodies[second + 1] = bodies[second + 1] + ny * correction * inv_second
+
+    let approach = (bodies[second + 2] - bodies[first + 2]) * nx + (bodies[second + 3] - bodies[first + 3]) * ny
+    if approach < 0.0f32 {
+        let impulse = -1.3f32 * approach / inv_sum
+        bodies[first + 2] = bodies[first + 2] - nx * impulse * inv_first
+        bodies[first + 3] = bodies[first + 3] - ny * impulse * inv_first
+        bodies[second + 2] = bodies[second + 2] + nx * impulse * inv_second
+        bodies[second + 3] = bodies[second + 3] + ny * impulse * inv_second
+    }
+}
+
+// The caller sets ghost for both pointer holds and wilt-out.
+@inline
+priv fn sim_solid(bodies: [f32], offset: u64) -> bool {
+    bodies[offset + 9] != 0.0f32 && bodies[offset + 8] == 0.0f32
+}
+
+priv fn sim_move(mut bodies: [f32], slots: u64, dt: f32) {
+    let stride = SIM_BODY_STRIDE.to_u64()
+    if dt > 0.0f32 {
+        let damping = 1.0f32 / (1.0f32 + 2.0f32 * dt)
+        for i in 0..slots {
+            let first = i * stride
+            if bodies[first + 9] == 0.0f32 { continue }
+            bodies[first + 2] = bodies[first + 2] * damping
+            bodies[first + 3] = bodies[first + 3] * damping
+            bodies[first] = bodies[first] + bodies[first + 2] * dt
+            bodies[first + 1] = bodies[first + 1] + bodies[first + 3] * dt
+        }
+    }
+    for pass in 0..4 {
+        for i in 0..slots {
+            let first = i * stride
+            if !sim_solid(bodies, first) { continue }
+            for j in (i + 1)..slots {
+                let second = j * stride
+                if sim_solid(bodies, second) {
+                    resolve_pair(mut bodies, first, second)
+                }
+            }
+        }
+    }
+}
+
+// Bed coordinates constrain the plant's foot, not the edge of its collider.
+priv fn sim_clamp(mut bodies: [f32], offset: u64, bed: [f32]) {
+    for axis in 0..2 {
+        let k = offset + axis
+        let position = bodies[k].max(bed[axis]).min(bed[axis + 2])
+        if position != bodies[k] {
+            bodies[k] = position
+            bodies[k + 2] = 0.0f32
+        }
+    }
+}
+
+priv const BLOOMING_IN: f32 = 0.0f32
+priv const ALIVE: f32 = 1.0f32
+priv const WILTING_OUT: f32 = 2.0f32
+priv const GONE: f32 = 3.0f32
+
+// Both animations use the same scale range. Return opacity after advancing the slot.
+priv fn sim_animate(mut bodies: [f32], offset: u64, dt: f32) -> f32 {
+    let state = bodies[offset + 6]
+    if state == ALIVE { return 1.0f32 }
+    if state == BLOOMING_IN {
+        let p = bodies[offset + 7] + dt / BLOOM_DURATION
+        if p >= 1.0f32 {
+            bodies[offset + 6] = ALIVE
+            bodies[offset + 7] = 1.0f32
+            return 1.0f32
+        }
+        bodies[offset + 7] = p
+        let remaining = 1.0f32 - p
+        return 1.0f32 - remaining * remaining * remaining
+    }
+    if state == WILTING_OUT {
+        let p = bodies[offset + 7] + dt / WILT_DURATION
+        if p < 1.0f32 {
+            bodies[offset + 7] = p
+            return 1.0f32 - p * p * p
+        }
+    }
+    bodies[offset + 6] = GONE
+    bodies[offset + 7] = 1.0f32
+    bodies[offset + 9] = 0.0f32
+    0.0f32
+}
+
+// Compact the render records, never the slots: the caller owns slot identities.
+pub fn sim_step(mut bodies: [f32], count: u32, dt: f32, bed: [f32], has_bed: u32, mut render_out: [f32]) -> u32 {
+    let stride = SIM_BODY_STRIDE.to_u64()
+    let slots = std.num.min(count.to_u64(), bodies.len() / stride)
+    let elapsed = dt.max(0.0f32)
+    sim_move(mut bodies, slots, elapsed)
+    let written = 0u32
+    for i in 0..slots {
+        let offset = i * stride
+        if bodies[offset + 9] == 0.0f32 { continue }
+        if has_bed != 0 && bed.len() >= 4 { sim_clamp(mut bodies, offset, bed) }
+        let alpha = sim_animate(mut bodies, offset, elapsed)
+        let k = written.to_u64() * SIM_RENDER_STRIDE
+        if bodies[offset + 9] == 0.0f32 || k + SIM_RENDER_STRIDE > render_out.len() { continue }
+        render_out[k] = i.to_f32()
+        render_out[k + 1] = bodies[offset]
+        render_out[k + 2] = bodies[offset + 1]
+        render_out[k + 3] = SETTLE_SCALE + (1.0f32 - SETTLE_SCALE) * alpha
+        render_out[k + 4] = alpha
+        written = written + 1
+    }
+    written
+}
