@@ -18,16 +18,24 @@ function render(sim: GardenSim) {
   return buf.subarray(2, 2 + count * 5);
 }
 
+const footRadius = (r: number) => (r <= 12 ? r : 12 + (r - 12) * 0.14);
+
+function settle(sim: GardenSim, steps = 40) {
+  for (let i = 0; i < steps; i++) sim.tick(0);
+}
+
 test("upserting a larger spray grows its collider without adding a second body", () => {
   const sim = createBloodGardenSim(blood);
+  const gap = footRadius(20) * 2 + 1;
   sim.upsert_flower(7n, spray(1), 10, 20);
-  sim.upsert_flower(8n, spray(1), 60, 20);
-  sim.tick(0);
+  sim.upsert_flower(8n, spray(1), 10 + gap, 20);
+  settle(sim);
   expect(render(sim)[1]).toBe(10);
   sim.upsert_flower(7n, spray(7), 10, 20);
   expect(sim.tick(0)).toBe(2);
+  settle(sim);
   const data = render(sim);
-  expect(data[6]! - data[1]!).toBeCloseTo(58);
+  expect(data[6]! - data[1]!).toBeCloseTo(footRadius(38) + footRadius(20), 1);
 });
 
 test("same-spec upsert moves the original body without restarting bloom", () => {
@@ -46,7 +54,7 @@ test("spec updates resize in place and report missing flowers", () => {
   expect(sim.update_spec(7n, spray(7))).toBe(true);
   expect(sim.update_spec(8n, spray(7))).toBe(false);
   expect([...render(sim).subarray(0, 3)]).toEqual([7, 40, 50]);
-  sim.upsert_flower(8n, spray(1), 90, 50);
+  sim.upsert_flower(8n, spray(1), 67, 50);
   sim.tick(0);
   expect(render(sim)[1]).toBeLessThan(40);
 });
@@ -58,7 +66,7 @@ test("invalid specs neither add nor move nor shrink a flower", () => {
   sim.upsert_flower(1n, spray(7), 0, 0);
   sim.upsert_flower(1n, "{}", 100, 100);
   expect(sim.update_spec(1n, "[")).toBe(true);
-  sim.upsert_flower(2n, spray(1), 50, 0);
+  sim.upsert_flower(2n, spray(1), 27, 0);
   sim.tick(0);
   expect(render(sim)[1]).toBeLessThan(0);
 });
@@ -77,6 +85,8 @@ test("a held plant crosses another without shoving until released", () => {
   const sim = createBloodGardenSim(blood);
   sim.upsert_flower(1n, spray(1), 0, 0);
   sim.upsert_flower(2n, spray(1), 200, 0);
+  sim.tick(0.6);
+  sim.tick(0);
   sim.hold(1n, true);
   for (let i = 0; i < 30; i++) {
     sim.set_body_position(1n, (200 * i) / 29, 0);
@@ -84,10 +94,30 @@ test("a held plant crosses another without shoving until released", () => {
   }
   expect(render(sim)[6]).toBe(200);
   sim.hold(1n, false);
-  sim.tick(1 / 60);
+  for (let i = 0; i < 40; i++) sim.tick(1 / 60);
   const data = render(sim);
   expect(data.every(Number.isFinite)).toBe(true);
-  expect(Math.hypot(data[6]! - data[1]!, data[7]! - data[2]!)).toBeCloseTo(40);
+  expect([...data.subarray(6, 8)]).toEqual([200, 0]);
+  expect(Math.hypot(data[6]! - data[1]!, data[7]! - data[2]!)).toBeCloseTo(
+    footRadius(20) * 2,
+    1,
+  );
+});
+
+test("newly sprouting flowers nestle aside without shoving established planted flowers", () => {
+  const sim = createBloodGardenSim(blood);
+  sim.upsert_flower(1n, spray(1), 200, 200);
+  sim.tick(0.6);
+  sim.tick(0); // Let the fully bloomed flower take root.
+  for (let i = 0; i < 12; i++) {
+    sim.upsert_flower(BigInt(10 + i), spray(7), 200 + (i % 3) - 1, 200);
+  }
+  for (let t = 0; t < 120; t++) {
+    expect(sim.tick(1 / 60)).toBe(13);
+    expect([...render(sim).subarray(0, 5)]).toEqual([1, 200, 200, 1, 1]);
+  }
+  const data = render(sim);
+  for (let i = 1; i < 13; i++) expect(data[i * 5 + 4]).toBe(1);
 });
 
 test("all four bed edges clamp feet, not radii, on the next tick", () => {
@@ -123,27 +153,33 @@ test("bloom eases out over 600ms and wilt eases in over 500ms before removal", (
 
 test("extra heads cap at 2.5x radius and 3x mass against a default plant", () => {
   const sim = createBloodGardenSim(blood);
+  const target = footRadius(50) + footRadius(20);
+  const startX = target - 4;
   sim.upsert_flower(1n, spray(100), 0, 0);
-  sim.upsert_flower(2n, "name: default", 30, 0);
-  sim.tick(0);
+  sim.upsert_flower(2n, "name: default", startX, 0);
+  settle(sim);
   const data = render(sim);
-  expect(data[1]).toBeCloseTo(-10);
-  expect(data[6]).toBeCloseTo(60);
+  expect(data[6]! - data[1]!).toBeCloseTo(target, 1);
+  // 3:1 mass ratio (1.5 vs 0.5) shifts the lighter plant 3x farther than the heavier one.
+  expect(Math.abs((data[6]! - startX) / data[1]!)).toBeCloseTo(3, 1);
 });
 
 test("stem thickness and height select a sturdy collider and mass", () => {
   const sim = createBloodGardenSim(blood);
+  const target = footRadius(39) + footRadius(20);
+  const startX = target - 4;
   sim.upsert_flower(
     1n,
     "structure: {stem: {thickness: 0.6, height: 0.9}}",
     0,
     0,
   );
-  sim.upsert_flower(2n, spray(1), 9, 0);
-  sim.tick(0);
+  sim.upsert_flower(2n, spray(1), startX, 0);
+  settle(sim);
   const data = render(sim);
-  expect(data[1]).toBeCloseTo(-10);
-  expect(data[6]).toBeCloseTo(49);
+  expect(data[6]! - data[1]!).toBeCloseTo(target, 1);
+  // 4:1 mass ratio (2.0 vs 0.5) shifts the delicate plant 4x farther than the sturdy one.
+  expect(Math.abs((data[6]! - startX) / data[1]!)).toBeCloseTo(4, 1);
 });
 
 test("writes complete records only, with a monotonic frame independent of destination", () => {

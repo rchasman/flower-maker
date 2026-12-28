@@ -109,6 +109,7 @@ export function DesignerView({
     return pending;
   }, [namingTargets, partOverrides]);
   const mergingRef = useRef<Set<number>>(new Set());
+  const mutatingConstituentRef = useRef<Set<number>>(new Set());
 
   const ownSessions = useMemo(
     () =>
@@ -303,26 +304,46 @@ export function DesignerView({
     [conn, drawer.selectedId],
   );
 
-  const handleSplitConstituent = useCallback(
-    (sid: number, index: number) => {
-      if (!conn) return;
-      void conn.reducers.splitConstituent({
-        sessionId: BigInt(sid),
-        constituentIndex: index,
-      });
+  useEffect(() => {
+    mutatingConstituentRef.current.clear();
+    // A late completion from the old connection must not unlock a new request.
+    mutatingConstituentRef.current = new Set();
+  }, [conn]);
+
+  // Both actions reindex the remaining slots, so they share a session lock.
+  const mutateConstituent = useCallback(
+    async (
+      action: "splitConstituent" | "removeConstituent",
+      sid: number,
+      index: number,
+    ) => {
+      const pending = mutatingConstituentRef.current;
+      if (!conn || pending.has(sid)) return;
+      pending.add(sid);
+      try {
+        await conn.reducers[action]({
+          sessionId: BigInt(sid),
+          constituentIndex: index,
+        });
+      } catch (error) {
+        console.error(`${action} failed`, error);
+      } finally {
+        pending.delete(sid);
+      }
     },
     [conn],
   );
 
+  const handleSplitConstituent = useCallback(
+    async (sid: number, index: number) =>
+      mutateConstituent("splitConstituent", sid, index),
+    [mutateConstituent],
+  );
+
   const handleRemoveConstituent = useCallback(
-    (sid: number, index: number) => {
-      if (!conn) return;
-      void conn.reducers.removeConstituent({
-        sessionId: BigInt(sid),
-        constituentIndex: index,
-      });
-    },
-    [conn],
+    async (sid: number, index: number) =>
+      mutateConstituent("removeConstituent", sid, index),
+    [mutateConstituent],
   );
 
   const openGrowAndFocus = useCallback(() => {

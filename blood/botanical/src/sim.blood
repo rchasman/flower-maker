@@ -34,15 +34,27 @@ priv fn inverse_mass(mass: f32) -> f32 {
     if mass > 0.0f32 { 1.0f32 / mass } else { 0.0f32 }
 }
 
+priv fn foot_radius(r: f32) -> f32 {
+    if r <= 12.0f32 { r } else { 12.0f32 + (r - 12.0f32) * 0.14f32 }
+}
+
 priv fn resolve_pair(mut bodies: [f32], first: u64, second: u64) {
     let dx = bodies[second] - bodies[first]
     let dy = bodies[second + 1] - bodies[first + 1]
-    let contact = bodies[first + 4] + bodies[second + 4]
+    let contact = foot_radius(bodies[first + 4]) + foot_radius(bodies[second + 4])
     let squared = dx * dx + dy * dy
     if squared >= contact * contact { return }
 
     let inv_first = inverse_mass(bodies[first + 5])
     let inv_second = inverse_mass(bodies[second + 5])
+    // Rooted flowers take priority over unsettled flowers, then adults over sprouts.
+    let a = bodies[first + 6]
+    let b = bodies[second + 6]
+    if (a == ROOTED && b != ROOTED) || (a == ALIVE && b == BLOOMING_IN) {
+        inv_first = 0.0f32
+    } else if (b == ROOTED && a != ROOTED) || (b == ALIVE && a == BLOOMING_IN) {
+        inv_second = 0.0f32
+    }
     let inv_sum = inv_first + inv_second
     if inv_sum <= 0.0f32 { return }
 
@@ -61,15 +73,18 @@ priv fn resolve_pair(mut bodies: [f32], first: u64, second: u64) {
         ny = dsin(angle).to_f32()
     }
 
-    let correction = (contact - distance) / inv_sum
-    bodies[first] = bodies[first] - nx * correction * inv_first
-    bodies[first + 1] = bodies[first + 1] - ny * correction * inv_first
-    bodies[second] = bodies[second] + nx * correction * inv_second
-    bodies[second + 1] = bodies[second + 1] + ny * correction * inv_second
+    let relax = 0.25f32
+    let correction = relax * (contact - distance) / inv_sum
+    let push_first = (correction * inv_first).min(2.0f32)
+    let push_second = (correction * inv_second).min(2.0f32)
+    bodies[first] = bodies[first] - nx * push_first
+    bodies[first + 1] = bodies[first + 1] - ny * push_first
+    bodies[second] = bodies[second] + nx * push_second
+    bodies[second + 1] = bodies[second + 1] + ny * push_second
 
     let approach = (bodies[second + 2] - bodies[first + 2]) * nx + (bodies[second + 3] - bodies[first + 3]) * ny
     if approach < 0.0f32 {
-        let impulse = -1.3f32 * approach / inv_sum
+        let impulse = -1.0f32 * approach / inv_sum
         bodies[first + 2] = bodies[first + 2] - nx * impulse * inv_first
         bodies[first + 3] = bodies[first + 3] - ny * impulse * inv_first
         bodies[second + 2] = bodies[second + 2] + nx * impulse * inv_second
@@ -83,10 +98,23 @@ priv fn sim_solid(bodies: [f32], offset: u64) -> bool {
     bodies[offset + 9] != 0.0f32 && bodies[offset + 8] == 0.0f32
 }
 
+priv fn has_overlap(bodies: [f32], first: u64, slots: u64) -> bool {
+    let radius = foot_radius(bodies[first + 4])
+    for j in 0..slots {
+        let second = j * SIM_BODY_STRIDE.to_u64()
+        if second == first || !sim_solid(bodies, second) { continue }
+        let dx = bodies[second] - bodies[first]
+        let dy = bodies[second + 1] - bodies[first + 1]
+        let contact = radius + foot_radius(bodies[second + 4])
+        if dx * dx + dy * dy < contact * contact { return true }
+    }
+    false
+}
+
 priv fn sim_move(mut bodies: [f32], slots: u64, dt: f32) {
     let stride = SIM_BODY_STRIDE.to_u64()
     if dt > 0.0f32 {
-        let damping = 1.0f32 / (1.0f32 + 2.0f32 * dt)
+        let damping = 1.0f32 / (1.0f32 + 10.0f32 * dt)
         for i in 0..slots {
             let first = i * stride
             if bodies[first + 9] == 0.0f32 { continue }
@@ -96,17 +124,19 @@ priv fn sim_move(mut bodies: [f32], slots: u64, dt: f32) {
             bodies[first + 1] = bodies[first + 1] + bodies[first + 3] * dt
         }
     }
-    for pass in 0..4 {
-        for i in 0..slots {
-            let first = i * stride
-            if !sim_solid(bodies, first) { continue }
-            for j in (i + 1)..slots {
-                let second = j * stride
-                if sim_solid(bodies, second) {
-                    resolve_pair(mut bodies, first, second)
-                }
+    for i in 0..slots {
+        if !sim_solid(bodies, i * stride) { continue }
+        for j in (i + 1)..slots {
+            if sim_solid(bodies, j * stride) {
+                resolve_pair(mut bodies, i * stride, j * stride)
             }
         }
+    }
+    // Only unsettled adults need another scan. Check the final positions without scratch storage.
+    for i in 0..slots {
+        let offset = i * stride
+        if bodies[offset + 6] != ALIVE || !sim_solid(bodies, offset) { continue }
+        if !has_overlap(bodies, offset, slots) { bodies[offset + 6] = ROOTED }
     }
 }
 
@@ -126,11 +156,12 @@ priv const BLOOMING_IN: f32 = 0.0f32
 priv const ALIVE: f32 = 1.0f32
 priv const WILTING_OUT: f32 = 2.0f32
 priv const GONE: f32 = 3.0f32
+priv const ROOTED: f32 = 4.0f32
 
 // Both animations use the same scale range. Return opacity after advancing the slot.
 priv fn sim_animate(mut bodies: [f32], offset: u64, dt: f32) -> f32 {
     let state = bodies[offset + 6]
-    if state == ALIVE { return 1.0f32 }
+    if state == ALIVE || state == ROOTED { return 1.0f32 }
     if state == BLOOMING_IN {
         let p = bodies[offset + 7] + dt / BLOOM_DURATION
         if p >= 1.0f32 {

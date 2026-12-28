@@ -3,6 +3,13 @@ import type { Critter, Species } from "./ecology.ts";
 import { PALETTE } from "./inks.ts";
 import type { Plot } from "./marks.ts";
 
+const shadowRadii: Partial<Record<Species, number>> = {
+  songbird: 5,
+  swallow: 5,
+  kite: 8,
+  heron: 9,
+};
+
 export function appendCritterShadows(
   put: Plot,
   critters: readonly Critter[],
@@ -13,13 +20,8 @@ export function appendCritterShadows(
   const pixels: [number, number][] = [];
   for (const c of critters) {
     if (c.shadowY === undefined || !Number.isFinite(c.x + c.shadowY)) continue;
-    if (
-      c.species !== "songbird" &&
-      c.species !== "swallow" &&
-      c.species !== "kite"
-    )
-      continue;
-    const radius = c.species === "kite" ? 8 : 5;
+    const radius = shadowRadii[c.species];
+    if (radius === undefined) continue;
     for (let j = -1; j <= 1; j++) {
       const y = Math.round(c.shadowY) + j;
       if (y < top) continue;
@@ -40,6 +42,54 @@ const silhouettes: Record<Species, [Sprite, Sprite]> = {
   bee: [
     [".2.", "10."],
     ["...", "10."],
+  ],
+  ladybug: [
+    [".020.", "01001", ".1.1."],
+    [".020.", "01001", "1.1.."],
+  ],
+  bumblebee: [
+    [".22..", "10101", ".101."],
+    [".....", "10101", ".121."],
+  ],
+  firefly: [
+    [".....", ".011.", "....."],
+    [".2...", "2011.", ".2..."],
+  ],
+  snail: [
+    [".000...", "01101.1", "0010.2.", ".00022.", "222222."],
+    [".000...", "0110...", "00101.1", ".00022.", ".222222"],
+  ],
+  beetle: [
+    [".1..1..", ".02001.", "1001011", "..1.1.."],
+    ["..1..1.", ".02001.", "1001011", ".1.1..."],
+  ],
+  hummingbird: [
+    [".22......", "..22.00..", "...000000", "..0011...", "00......."],
+    [".........", ".....00..", "222000000", "..0011...", "00......."],
+  ],
+  damselfly: [
+    ["..0.0....", "...0.0...", "211111122", ".....2..."],
+    [".........", "..0000...", "211111122", "...00.0.."],
+  ],
+  heron: [
+    [
+      "...11............",
+      "....100..........",
+      ".....100...100...",
+      "......100.0001222",
+      "11111000000......",
+      "......111........",
+      ".................",
+    ],
+    [
+      ".................",
+      ".................",
+      "...........100...",
+      "......000.0001222",
+      "11111000000......",
+      ".....1001........",
+      "...1110..........",
+    ],
   ],
   butterfly: [
     ["01.10", "10201", ".121."],

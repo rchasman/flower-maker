@@ -41,7 +41,9 @@ export async function loadWasm(): Promise<GardenSim> {
 // blood/botanical/src/sim.blood: x, y, vx, vy, radius, mass, state, progress, ghost, active.
 const SIM_BODY_STRIDE = 10;
 const SIM_RENDER_STRIDE = 5;
+const ALIVE = 1;
 const WILTING = 2;
+const ROOTED = 4;
 
 function numeric(value: unknown, fallback: number) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -165,6 +167,7 @@ export function createBloodGardenSim(blood: BloodContext["blood"]): GardenSim {
       if (slot === undefined) return;
       const offset = slot * SIM_BODY_STRIDE;
       const data = bodies();
+      if (held && data[offset + 6] === ROOTED) data[offset + 6] = ALIVE;
       data[offset + 8] = Number(held || data[offset + 6] === WILTING);
     },
     set_body_position(sid, x, y) {

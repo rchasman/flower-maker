@@ -105,8 +105,18 @@ type Drag = {
   touch: boolean;
   hitPad: number;
   dragThreshold: number;
+  initialNearby: Map<number, number>;
   sid: number;
   started: boolean;
+  rooted: boolean;
+  uprooted: boolean;
+  tugged: boolean;
+  tugX: number;
+  tugY: number;
+  pullRatio: number;
+  lastX: number;
+  lastTime: number;
+  vx: number;
   originX: number;
   originY: number;
   startX: number;
@@ -203,9 +213,30 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     shakeStart = -Infinity;
   let animation = 0;
 
+  const soilBursts: {
+    x: number;
+    y: number;
+    seed: number;
+    startedAt: number;
+    intensity: number;
+  }[] = [];
+  function scatterSoil(x: number, y: number, seed: number, intensity: number) {
+    if (reduced.matches) return;
+    if (soilBursts.length >= 8) soilBursts.shift();
+    soilBursts.push({
+      x: x * ratioX,
+      y: y * ratioY,
+      seed,
+      startedAt: performance.now(),
+      intensity,
+    });
+    dirty = true;
+  }
+
   function cancelDrag() {
     const active = drag;
     if (!active) return;
+    dirty = true;
     drag = null;
     if (stage.hasPointerCapture(active.pointer))
       stage.releasePointerCapture(active.pointer);
@@ -222,8 +253,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
   const handle: FlowerCanvasHandle = {
     wiltOut(sid) {
       const plant = plants.get(sid);
-      if (!plant || reduced.matches) return;
       if (drag?.sid === sid) cancelDrag();
+      if (!plant || reduced.matches) return;
       const { foot, placement } = plant;
       const startedAt = performance.now();
       const constituentsBase = placement.constituents?.slice();
@@ -364,6 +395,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       else arrangements.delete(sid);
       const p = plants.get(sid);
       if (p) {
+        if (
+          drag?.sid === sid &&
+          drag.rooted === Boolean(group?.constituents.length)
+        )
+          cancelDrag();
         p.placement.constituents = group?.constituents;
         p.placement.adornment = group?.adornment;
         p.placement.composition = group?.composition;
@@ -372,24 +408,44 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     },
   };
 
-  function nearest(source: Plant, extraPad = 0) {
+  function mergeLimit(extraPad: number) {
+    return MERGE_RANGE * plantRadius(cssH) + extraPad;
+  }
+
+  function mergeDistance(source: Plant, other: Plant) {
+    if (
+      other === source ||
+      other.onto < 0.99 ||
+      other.foot.alpha <= 0 ||
+      other.foot.scale <= 0
+    )
+      return Infinity;
+    return Math.hypot(
+      other.foot.x - source.foot.x,
+      other.foot.y - source.foot.y,
+    );
+  }
+
+  function nearest(
+    source: Plant,
+    extraPad: number,
+    initialNearby?: Map<number, number>,
+  ) {
     if (source.onto < 0.99) return;
-    let limit = MERGE_RANGE * plantRadius(cssH) + extraPad,
-      target: Plant | undefined;
+    const limit = mergeLimit(extraPad);
+    let best = limit;
+    let target: Plant | undefined;
     for (const other of plants.values()) {
-      if (
-        other === source ||
-        other.onto < 0.99 ||
-        other.foot.alpha <= 0 ||
-        other.foot.scale <= 0
-      )
+      const distance = mergeDistance(source, other);
+      const sid = other.foot.sid;
+      if (distance >= limit) {
+        initialNearby?.delete(sid);
         continue;
-      const distance = Math.hypot(
-        other.foot.x - source.foot.x,
-        other.foot.y - source.foot.y,
-      );
-      if (distance < limit) {
-        limit = distance;
+      }
+      const initial = initialNearby?.get(sid);
+      if (initial !== undefined && distance >= initial * 0.5) continue;
+      if (distance < best) {
+        best = distance;
         target = other;
       }
     }
@@ -402,10 +458,11 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     scale: number,
     growth: number,
     alpha: number,
+    lift = 0,
   ) {
     const p = plant.placement;
     const x = roundFoot(foot.x * ratioX, p.x),
-      y = roundFoot(foot.y * ratioY, p.y);
+      y = roundFoot(foot.y * ratioY - lift, p.y);
     if (scale !== p.scale) {
       p.scale = scale;
       plant.plateDirty = true;
@@ -626,16 +683,25 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         intensity * (0.65 + 0.35 * Math.sin(time * 2.4 + (seed & 255) * 0.025))
       );
     }
+    while (soilBursts.length && now - soilBursts[0]!.startedAt >= 500)
+      soilBursts.shift();
+    if (reduced.matches) soilBursts.length = 0;
+    const soil = soilBursts.map(({ startedAt, ...burst }) => ({
+      ...burst,
+      age: Math.max(0, now - startedAt) / 1000,
+    }));
     for (const plant of plants.values()) {
       const { foot, placement: p, wind, glowUntil, bloomStart, onto } = plant;
+      const active = drag?.sid === foot.sid ? drag : undefined;
       updateTransform(
         plant,
         foot,
         depthScale(bed, foot.y, p.scale),
         foot.scale,
         foot.alpha,
+        active?.uprooted ? 4 : 0,
       );
-      const held = drag?.started && drag.sid === foot.sid;
+      const held = active?.started;
       const lead = p.constituents?.[0] ?? p.traits;
       p.bend = wind.update(
         foot.x,
@@ -647,6 +713,22 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         reduced.matches,
       );
       p.bend *= 0.15 + 0.85 * onto;
+      if (active?.rooted && !active.started && active.pullRatio > 0) {
+        const strain = clamp(active.tugX * 0.55, -16, 16);
+        const shiver =
+          active.pullRatio > 0.5 && !reduced.matches
+            ? Math.sin(time * 62) * active.pullRatio
+            : 0;
+        p.bend = clamp(p.bend + strain + shiver, -16, 16);
+        if (!reduced.matches)
+          soil.push({
+            x: p.x,
+            y: p.y,
+            seed: plant.base.seed,
+            intensity: 0.2,
+            age: 0.055 + 0.025 * Math.sin(time * 42),
+          });
+      }
       p.pulse = breathing(lead.seed, lead.ambience);
       const age = (now - bloomStart) / BLOOM_DURATION;
       const burst =
@@ -763,7 +845,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     }
     const held = drag?.started ? plants.get(drag.sid) : undefined;
     const extraPad = drag?.touch ? drag.hitPad : 0;
-    const target = held ? nearest(held, extraPad) : undefined;
+    const target = held
+      ? nearest(held, extraPad, drag?.initialNearby)
+      : undefined;
     const shake = reduced.matches
       ? 0
       : 2 * Math.max(0, 1 - (now - shakeStart) / SHAKE_DURATION);
@@ -787,7 +871,22 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       time,
       reduced.matches,
     );
+    let uprooted;
+    if (held && drag?.uprooted) {
+      const lag = drag.vx * Math.exp(-Math.max(0, now - drag.lastTime) / 115);
+      const sway = reduced.matches
+        ? 0
+        : clamp(-lag * 0.009 + 0.7 * Math.sin(time * 5), -5, 5);
+      uprooted = {
+        x: held.placement.x,
+        y: held.placement.y,
+        seed: held.base.seed,
+        sway,
+      };
+    }
     const markOptions = {
+      uprooted,
+      soilBursts: soil,
       critters,
       debris,
       time,
@@ -966,11 +1065,22 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       backgroundTap = { pointer: e.pointerId, x, y, dragThreshold };
       return;
     }
+    const rooted = !plants.get(foot.sid)?.placement.constituents?.length;
     drag = {
       pointer: e.pointerId,
       touch,
       hitPad,
       dragThreshold,
+      initialNearby: new Map(),
+      rooted,
+      uprooted: false,
+      tugged: false,
+      tugX: 0,
+      tugY: 0,
+      pullRatio: 0,
+      lastX: x,
+      lastTime: performance.now(),
+      vx: 0,
       sid: foot.sid,
       started: false,
       originX: x,
@@ -1007,17 +1117,52 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       return;
     }
     if (e.pointerId !== drag.pointer) return;
+    const plant = plants.get(drag.sid);
+    if (!plant) return cancelDrag();
+    const now = performance.now();
+    if (drag.rooted) {
+      const speed =
+        ((x - drag.lastX) * ratioX * 1000) / Math.max(8, now - drag.lastTime);
+      drag.vx = 0.45 * drag.vx + 0.55 * speed;
+      drag.lastX = x;
+      drag.lastTime = now;
+    }
     if (!drag.started) {
-      if (Math.hypot(x - drag.originX, y - drag.originY) < drag.dragThreshold)
+      drag.tugX = x - drag.originX;
+      drag.tugY = y - drag.originY;
+      const dist = Math.hypot(drag.tugX, drag.tugY);
+      if (dist < drag.dragThreshold) {
+        drag.pullRatio = 0;
         return;
+      }
+      if (drag.rooted) {
+        const ripThreshold = drag.touch ? 34 : 28;
+        drag.tugged = true;
+        drag.pullRatio = clamp(dist / ripThreshold);
+        if (dist < ripThreshold) return;
+        drag.uprooted = true;
+        shakeStart = now;
+        scatterSoil(drag.startX, drag.startY, plant.base.seed, 1);
+      }
+      const limit = mergeLimit(drag.touch ? drag.hitPad : 0);
+      for (const other of plants.values()) {
+        const distance = mergeDistance(plant, other);
+        if (distance < limit) drag.initialNearby.set(other.foot.sid, distance);
+      }
       drag.started = true;
       props().onFlowerHold?.(drag.sid, true);
     }
-    const foot = plants.get(drag.sid)?.foot;
-    if (!foot) return;
+    const { foot } = plant;
     // Keep the local foot current even when pointerup beats the next simulation tick.
     foot.x = x - drag.grabX;
     foot.y = y - drag.grabY;
+    // A pointer can leave and re-enter range between preview frames.
+    const limit = mergeLimit(drag.touch ? drag.hitPad : 0);
+    for (const sid of drag.initialNearby.keys()) {
+      const other = plants.get(sid);
+      if (!other || mergeDistance(plant, other) >= limit)
+        drag.initialNearby.delete(sid);
+    }
     props().onFlowerDrag?.(drag.sid, foot.x, foot.y);
   }
   function up(e: PointerEvent) {
@@ -1036,19 +1181,29 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       cancelDrag();
       return;
     }
-    const { sid, started, touch, hitPad } = drag;
+    // A quick flick can end before the browser delivers its final move.
+    const release = position(e);
+    if (release.x !== pointer?.x || release.y !== pointer?.y) move(e);
+    if (!drag) return;
+    const { sid, started, touch, hitPad, tugged, tugX, tugY, uprooted } = drag;
+    const initialNearby = drag.initialNearby;
     drag = null;
     if (stage.hasPointerCapture(e.pointerId))
       stage.releasePointerCapture(e.pointerId);
     if (!started) {
-      props().onFlowerClick?.(sid);
+      if (tugged) {
+        const impulse = Math.abs(tugX) > 1 ? -2 * tugX : -tugY;
+        plants.get(sid)?.wind.impulse(impulse, time, false, reduced.matches);
+      } else props().onFlowerClick?.(sid);
       return;
     }
     const source = plants.get(sid);
     if (!source) return;
-    const target = nearest(source, touch ? hitPad : 0),
+    const target = nearest(source, touch ? hitPad : 0, initialNearby),
       merge = props().onMergeDrop;
     if (!target || !merge) {
+      if (uprooted)
+        scatterSoil(source.foot.x, source.foot.y, source.base.seed, 0.4);
       props().onFlowerHold?.(sid, false);
       props().onFlowerDragEnd?.(sid, source.foot.x, source.foot.y);
       return;
@@ -1103,6 +1258,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       (!reduced.matches && (plants.size > 0 || ecology.active)) ||
       dying.size > 0 ||
       debris.length > 0 ||
+      soilBursts.length > 0 ||
       labels.size > 0 ||
       effects.length ||
       lightMode !== (props().lightMode ?? "archival") ||

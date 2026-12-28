@@ -28,7 +28,7 @@ import { composeFrame } from "./canvasPress.ts";
 import { PALETTE, SOIL_INKS } from "./inks.ts";
 import { mixInk } from "./lighting.ts";
 import { windBend, swayOffset, WindState } from "./wind.ts";
-import { buildMarks, unpackMarks } from "./marks.ts";
+import { buildGpuMarks, buildMarks, unpackMarks } from "./marks.ts";
 import { grainAt } from "./noise.ts";
 
 test("blue noise balances every threshold and suppresses low frequencies", () => {
@@ -665,4 +665,49 @@ test("installation base edges pick, and the selection clears the base", () => {
     .map(m => m.index % view.width);
   expect(Math.max(...xs) - 120).toBeGreaterThan(vessel.baseR!);
   expect(120 - Math.min(...xs)).toBeGreaterThan(vessel.baseR!);
+});
+
+test("woodcut roots hang from a fixed crown and sway in both foreground passes", () => {
+  const view = { width: 64, height: 64 };
+  function roots(sway: number, seed = 73) {
+    const options = { uprooted: { x: 32, y: 24, seed, sway } };
+    const marks = buildMarks(view, [], options);
+    const gpu = buildGpuMarks(view, [], options);
+    expect(gpu.preMarks.count).toBe(0);
+    expect(gpu.postMarks).toEqual(marks);
+    const pixels = unpackMarks(marks);
+    expect(pixels.some(p => p.index === 25 * view.width + 32)).toBeTrue();
+    expect(
+      pixels.every(p => !p.groundOnly && p.index >= 24 * view.width),
+    ).toBeTrue();
+    return pixels
+      .filter(p => p.index >= 36 * view.width)
+      .map(p => p.index % view.width);
+  }
+  const still = roots(0);
+  expect(still.length).toBeGreaterThan(0);
+  expect(roots(0)).toEqual(still);
+  expect(roots(0, 97)).not.toEqual(still);
+  expect(Math.max(...roots(4))).toBeGreaterThan(Math.max(...roots(-4)));
+});
+
+test("soil clods spread, arc back to the bed and clear after landing", () => {
+  const view = { width: 96, height: 64 };
+  function burst(age: number) {
+    const options = { soilBursts: [{ x: 48, y: 44, seed: 21, age }] };
+    const marks = buildMarks(view, [], options);
+    expect(buildGpuMarks(view, [], options).postMarks).toEqual(marks);
+    return unpackMarks(marks).map(({ index }) => ({
+      x: index % view.width,
+      y: Math.floor(index / view.width),
+    }));
+  }
+  const peak = burst(0.2);
+  expect(peak.some(p => p.x < 44 && p.y < 40)).toBeTrue();
+  expect(peak.some(p => p.x > 52 && p.y < 40)).toBeTrue();
+  const top = (age: number) => Math.min(...burst(age).map(p => p.y));
+  expect(top(0.2)).toBeLessThan(top(0.04));
+  expect(burst(0.38).length).toBeGreaterThan(0);
+  expect(top(0.38)).toBeGreaterThan(top(0.2));
+  expect(burst(0.5)).toEqual([]);
 });

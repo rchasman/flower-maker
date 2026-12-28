@@ -303,68 +303,85 @@ pub fn complete_session(ctx: &ReducerContext, session_id: u64) -> Result<(), Str
     Ok(())
 }
 
+fn extract_spec_name(yaml: &str) -> Option<String> {
+    let spec = serde_yaml::from_str::<flower_core::catalog::FlowerSpec>(yaml).ok()?;
+    (!spec.name.trim().is_empty()).then_some(spec.name)
+}
+
+/// Return the detached spec and restore the source session to its remaining flowers.
+fn detach_constituent(
+    ctx: &ReducerContext,
+    mut session: FlowerSession,
+    constituent_index: u32,
+    single_flower_error: &str,
+) -> Result<(String, u32), String> {
+    if session.status != SessionStatus::Designing {
+        return Err("Session is not in designing state".to_string());
+    }
+
+    let mut constituents = Vec::new();
+    let mut arrangement_only = Vec::new();
+    for row in ctx.db.part_override().idx_override_session().filter(session.id) {
+        if let Some(index) = row.part_path.strip_prefix("constituent:").and_then(|s| s.parse::<u32>().ok()) {
+            constituents.push((index, row));
+        } else if row.part_path.starts_with("constituent:")
+            || matches!(row.part_path.as_str(), "arrangement" | "lineage")
+        {
+            arrangement_only.push(row.id);
+        }
+    }
+    if constituents.len() <= 1 {
+        return Err(single_flower_error.to_string());
+    }
+    constituents.sort_by_key(|(index, _)| *index);
+    let position = constituents.iter().position(|(index, _)| *index == constituent_index)
+        .ok_or_else(|| format!("Constituent {} not found", constituent_index))?;
+    let (_, target) = constituents.remove(position);
+    ctx.db.part_override().id().delete(target.id);
+
+    let new_count = constituents.len() as u32;
+    if new_count == 1 {
+        // A standalone flower reads its own spec, not the crossed arrangement spec.
+        let (_, survivor) = constituents.remove(0);
+        session.prompt = extract_spec_name(&survivor.override_json).unwrap_or(session.prompt);
+        let existing = ctx.db.flower_spec().session_id().find(session.id);
+        let spec = FlowerSpec {
+            session_id: session.id,
+            spec: survivor.override_json,
+            version: existing.as_ref().map_or(0, |row| row.version + 1),
+            updated_at: ctx.timestamp,
+        };
+        if existing.is_some() {
+            ctx.db.flower_spec().session_id().update(spec);
+        } else {
+            ctx.db.flower_spec().insert(spec);
+        }
+        ctx.db.part_override().id().delete(survivor.id);
+        for id in arrangement_only {
+            ctx.db.part_override().id().delete(id);
+        }
+    } else {
+        for (index, (_, row)) in constituents.into_iter().enumerate() {
+            let part_path = format!("constituent:{index}");
+            if row.part_path != part_path {
+                ctx.db.part_override().id().update(FlowerPartOverride { part_path, ..row });
+            }
+        }
+    }
+    ctx.db.flower_session().id().update(FlowerSession {
+        flower_count: new_count,
+        arrangement_level: arrangement_level_for_count(new_count),
+        ..session
+    });
+    Ok((target.override_json, new_count))
+}
+
 #[spacetimedb::reducer]
 pub fn remove_constituent(ctx: &ReducerContext, session_id: u64, constituent_index: u32) -> Result<(), String> {
     let session = require_session_owner(ctx, session_id)?;
-
-    // Gather all constituent overrides for this session, sorted by index
-    let mut constituents: Vec<(u64, u32)> = ctx.db.part_override().idx_override_session().filter(session_id)
-        .filter(|o| o.part_path.starts_with("constituent:"))
-        .filter_map(|o| {
-            let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
-            Some((o.id, idx))
-        })
-        .collect();
-    constituents.sort_by_key(|&(_, idx)| idx);
-
-    if constituents.len() <= 1 {
-        return Err("Cannot remove the last flower from a session".to_string());
-    }
-
-    // Find the override to delete
-    let target = constituents.iter()
-        .find(|&&(_, idx)| idx == constituent_index)
-        .ok_or_else(|| format!("Constituent {} not found", constituent_index))?;
-    let target_id = target.0;
-
-    ctx.db.part_override().id().delete(target_id);
-
-    // Re-index remaining constituents to be contiguous (0, 1, 2, ...)
-    let remaining: Vec<(u64, String)> = ctx.db.part_override().idx_override_session().filter(session_id)
-        .filter(|o| o.part_path.starts_with("constituent:"))
-        .map(|o| (o.id, o.part_path.clone()))
-        .collect();
-
-    // Sort by original index to preserve order
-    let mut remaining_sorted: Vec<(u64, u32)> = remaining.iter()
-        .filter_map(|(id, path)| {
-            let idx: u32 = path.strip_prefix("constituent:")?.parse().ok()?;
-            Some((*id, idx))
-        })
-        .collect();
-    remaining_sorted.sort_by_key(|&(_, idx)| idx);
-
-    for (new_idx, &(oid, _)) in remaining_sorted.iter().enumerate() {
-        let existing = ctx.db.part_override().id().find(oid)
-            .ok_or_else(|| "Override disappeared".to_string())?;
-        let new_path = format!("constituent:{new_idx}");
-        if existing.part_path != new_path {
-            ctx.db.part_override().id().update(FlowerPartOverride {
-                part_path: new_path,
-                ..existing
-            });
-        }
-    }
-
-    // Update session flower count and arrangement level
-    let new_count = remaining_sorted.len() as u32;
-    let new_level = arrangement_level_for_count(new_count);
-    ctx.db.flower_session().id().update(FlowerSession {
-        flower_count: new_count,
-        arrangement_level: new_level,
-        ..session
-    });
-
+    let (_, new_count) = detach_constituent(
+        ctx, session, constituent_index, "Cannot remove the last flower from a session",
+    )?;
     log::info!("Removed constituent {} from session {} ({} remaining)", constituent_index, session_id, new_count);
     Ok(())
 }
@@ -548,30 +565,9 @@ pub fn delete_session(ctx: &ReducerContext, session_id: u64) -> Result<(), Strin
 pub fn split_constituent(ctx: &ReducerContext, session_id: u64, constituent_index: u32) -> Result<(), String> {
     let session = require_session_owner(ctx, session_id)?;
 
-    if session.status != SessionStatus::Designing {
-        return Err("Session is not in designing state".to_string());
-    }
-
-    // Gather all constituent overrides
-    let mut constituents: Vec<(u64, u32, String, String)> = ctx.db.part_override().idx_override_session().filter(session_id)
-        .filter(|o| o.part_path.starts_with("constituent:"))
-        .filter_map(|o| {
-            let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
-            Some((o.id, idx, o.override_json.clone(), o.forked_from.clone()))
-        })
-        .collect();
-    constituents.sort_by_key(|&(_, idx, _, _)| idx);
-
-    if constituents.len() <= 1 {
-        return Err("Cannot split a single flower".to_string());
-    }
-
-    // Find the constituent to extract
-    let (target_id, _, ref spec, _) = *constituents.iter()
-        .find(|&&(_, idx, _, _)| idx == constituent_index)
-        .ok_or_else(|| format!("Constituent {} not found", constituent_index))?;
-
-    let extracted_spec = spec.clone();
+    let (extracted_spec, new_count) = detach_constituent(
+        ctx, session, constituent_index, "Cannot split a single flower",
+    )?;
 
     // Random canvas position for the new session
     let x = (ctx.rng().r#gen::<u32>() % 10000) as f64 / 100.0;
@@ -583,7 +579,7 @@ pub fn split_constituent(ctx: &ReducerContext, session_id: u64, constituent_inde
         owner: ctx.sender(),
         created_at: ctx.timestamp,
         status: SessionStatus::Designing,
-        prompt: format!("split from #{}", session_id),
+        prompt: extract_spec_name(&extracted_spec).unwrap_or_else(|| format!("split from #{}", session_id)),
         canvas_x: x,
         canvas_y: y,
         arrangement_level: 1,
@@ -596,40 +592,6 @@ pub fn split_constituent(ctx: &ReducerContext, session_id: u64, constituent_inde
         spec: extracted_spec,
         version: 0,
         updated_at: ctx.timestamp,
-    });
-
-    // Remove the constituent from the original session
-    ctx.db.part_override().id().delete(target_id);
-
-    // Re-index remaining constituents
-    let mut remaining: Vec<(u64, u32)> = ctx.db.part_override().idx_override_session().filter(session_id)
-        .filter(|o| o.part_path.starts_with("constituent:"))
-        .filter_map(|o| {
-            let idx: u32 = o.part_path.strip_prefix("constituent:")?.parse().ok()?;
-            Some((o.id, idx))
-        })
-        .collect();
-    remaining.sort_by_key(|&(_, idx)| idx);
-
-    for (new_idx, &(oid, _)) in remaining.iter().enumerate() {
-        let existing = ctx.db.part_override().id().find(oid)
-            .ok_or_else(|| "Override disappeared".to_string())?;
-        let new_path = format!("constituent:{new_idx}");
-        if existing.part_path != new_path {
-            ctx.db.part_override().id().update(FlowerPartOverride {
-                part_path: new_path,
-                ..existing
-            });
-        }
-    }
-
-    // Update original session's flower count and arrangement level
-    let new_count = remaining.len() as u32;
-    let new_level = arrangement_level_for_count(new_count);
-    ctx.db.flower_session().id().update(FlowerSession {
-        flower_count: new_count,
-        arrangement_level: new_level,
-        ..session
     });
 
     log::info!(
