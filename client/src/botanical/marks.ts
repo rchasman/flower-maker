@@ -16,9 +16,10 @@ import { ARCHIVAL_LIGHT, type LightUniform } from "./lighting.ts";
 import { appendAuraMarks } from "./auras.ts";
 import { NOISE, grainAt } from "./noise.ts";
 import type { Instance } from "./placement.ts";
-import type { PressView } from "./press.ts";
+import type { GpuAuraJob, PressView } from "./press.ts";
 export interface Plot {
   (x: number, y: number, color: number, groundOnly?: boolean): void;
+  gpuAura?: (f: Field, strength: number) => void;
   stipple?: (f: Field, strength: number, spec: FieldSpec) => void;
 }
 export interface PackedMarks {
@@ -31,13 +32,19 @@ export function unpackMarks({ count, words }: PackedMarks) {
   return Array.from({ length: count }, (_, i) => {
     const key = words[i * 2]!;
     return {
-      index: key & 0x7fffffff,
+      index: key & 0x3fffffff,
       groundOnly: !!(key & 0x80000000),
       color: words[i * 2 + 1]!,
     };
   });
 }
+const gpuSplit = Symbol("GPU mark layers");
+interface Layers {
+  preMarks?: PackedMarks;
+  auras: GpuAuraJob[];
+}
 export interface MarkOptions {
+  [gpuSplit]?: Layers;
   critters?: readonly Critter[];
   debris?: readonly Debris[];
   light?: LightUniform;
@@ -60,6 +67,19 @@ export function buildMarks(
   if (!marks) throw new Error("Blood botanical kernels not initialized");
   return marks(view, instances, options);
 }
+export function buildGpuMarks(
+  view: PressView,
+  instances: readonly Instance[],
+  options: MarkOptions = {},
+) {
+  const layers: Layers = { auras: [] };
+  const postMarks = buildMarks(view, instances, {
+    ...options,
+    [gpuSplit]: layers,
+  });
+  if (!layers.preMarks) throw new Error("Blood GPU marks not initialized");
+  return { preMarks: layers.preMarks, postMarks, auras: layers.auras };
+}
 export function ringColor(p: Instance, options: MarkOptions) {
   if (p.id === options.targetId) return 13;
   if (p.id === options.selectedId) return 8;
@@ -79,12 +99,14 @@ export function appendEffects(
   put: Plot,
   lit: Plot,
   occupied: (x: number, y: number) => boolean,
+  layers?: { afterRear(): void; beforeGusts(): void },
 ) {
   const { time = 0 } = options;
   if (options.critters) {
     appendCritterShadows(put, options.critters, occupied, height);
     appendCritters(put, lit, options.critters, true);
   }
+  layers?.afterRear();
   for (const p of instances) {
     if (!hasEffects(p)) continue;
     appendAuraMarks(lit, p, time);
@@ -119,6 +141,7 @@ export function appendEffects(
       put(p.x, p.y, color);
       if (p.scale > 0.75) put(p.x + 1, p.y, color);
     }
+  layers?.beforeGusts();
   // Gusts take every fifth ray, but never displace another mark.
   for (const burst of options.gustBursts ?? []) {
     let ray = 0;
@@ -147,12 +170,12 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
   return ({ width, height }, instances, rawOptions) => {
     const options: MarkOptions = rawOptions ?? {};
     const n = width * height,
-      slots = slotBuffer(n * 4),
-      output = marks(n * 8);
+      slots = slotBuffer(n * 4);
     if (n > capacity) {
       mem.u32(slots, n).fill(0);
       capacity = n;
     }
+    const output = marks(n * 8);
     try {
       const dx = Math.round(options.shakeX ?? 0),
         dy = Math.round(options.shakeY ?? 0);
@@ -223,7 +246,17 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
         );
       }
       const lit = plot(2);
-      lit.stipple = (f, strength) => {
+      const layers = options[gpuSplit];
+      let gustStart = Infinity;
+      function finish() {
+        flush();
+        mem.i32(light, 8).set(options.light ?? ARCHIVAL_LIGHT);
+        blood.bk_marks_finish(light, 8, width, slots, n, output, n * 2, count);
+        const packed = { count, words: mem.u32(output, count * 2).slice() };
+        count = 0;
+        return packed;
+      }
+      const field = (f: Field, strength: number) => {
         flush();
         count = stipple(
           f,
@@ -235,17 +268,38 @@ export function createBloodMarks(context: BloodContext): typeof buildMarks {
           slots,
           output,
           count,
+          layers?.auras,
         );
         data = mem.i32(stage, stageSize);
       };
-      appendEffects(height, instances, options, ground, lit, (x, y) => {
-        flush();
-        return !!mem.u32(slots, n)[x + dx + (y + dy) * width];
-      });
-      flush();
-      mem.i32(light, 8).set(options.light ?? ARCHIVAL_LIGHT);
-      blood.bk_marks_finish(light, 8, width, slots, n, output, n * 2, count);
-      return { count, words: mem.u32(output, count * 2).slice() };
+      if (layers) lit.gpuAura = field;
+      else lit.stipple = field;
+      appendEffects(
+        height,
+        instances,
+        options,
+        ground,
+        lit,
+        (x, y) => {
+          flush();
+          return !!mem.u32(slots, n)[x + dx + (y + dy) * width];
+        },
+        layers && {
+          afterRear() {
+            layers.preMarks = finish();
+          },
+          beforeGusts() {
+            flush();
+            gustStart = count;
+          },
+        },
+      );
+      const packed = finish();
+      // Gusts only append to empty slots. Reuse the transient lighting bit
+      // after Blood has finished lighting to yield to earlier GPU layers.
+      for (let i = gustStart; i < packed.count; i++)
+        packed.words[2 * i]! |= 0x40000000;
+      return packed;
     } catch (err) {
       mem.u32(slots, n).fill(0);
       throw err;

@@ -1,3 +1,4 @@
+import type { GpuAuraJob } from "./press.ts";
 import type { BloodContext } from "./bloodWasm.ts";
 import { AURA_KINDS, type AuraKind } from "../data/flower-enums.ts";
 import { dischargeSlots } from "./auraLight.ts";
@@ -30,6 +31,7 @@ export interface FieldSpec {
 }
 
 export function stipple(put: Plot, f: Field, spec: FieldSpec, strength = 1) {
+  if (put.gpuAura) return put.gpuAura(f, strength);
   if (!put.stipple) throw new Error("Blood botanical kernels not initialized");
   put.stipple(f, strength, spec);
 }
@@ -104,6 +106,9 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
     bytes: number;
     bucket: number;
     hasGap: boolean;
+    snapshotVersion: number;
+    snapshotDirty?: boolean;
+    snapshot?: Float32Array;
   }
   const grids = new Map<string, Grid>();
   const shapes = new WeakMap<Uint16Array, number>();
@@ -151,7 +156,7 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
         capacity * stride,
       );
     }
-    if (poses.size >= 32) evictPose();
+    if (poses.size >= 128) evictPose();
     // Most poses fit in one scan. A larger field reports its exact size so
     // we can retry once without copying any candidates across the boundary.
     let capacity = 2048;
@@ -189,9 +194,15 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
   }
   function allocateGrid(bytes: number): Grid {
     for (;;) {
-      if (grids.size < 32) {
+      if (grids.size < 128) {
         try {
-          return { ptr: mem.alloc(bytes), bytes, bucket: NaN, hasGap: false };
+          return {
+            ptr: mem.alloc(bytes),
+            bytes,
+            bucket: NaN,
+            hasGap: false,
+            snapshotVersion: 0,
+          };
         } catch (error) {
           if (!grids.size || !(error instanceof RangeError)) throw error;
         }
@@ -201,8 +212,13 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
       const slot = grids.get(oldest)!;
       grids.delete(oldest);
       if (slot.bytes >= bytes) {
-        slot.hasGap = false;
-        return slot;
+        return {
+          ptr: slot.ptr,
+          bytes: slot.bytes,
+          bucket: NaN,
+          hasGap: false,
+          snapshotVersion: 0,
+        };
       }
       mem.free(slot.ptr, slot.bytes);
     }
@@ -229,7 +245,7 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
     const entry = grids.get(key) ?? allocateGrid(length * 4);
     grids.delete(key);
     grids.set(key, entry);
-    if (entry.hasGap && entry.bucket === bucket) return entry.ptr;
+    if (entry.hasGap && entry.bucket === bucket) return entry;
     mem
       .f64(cfg, 13)
       .set([
@@ -259,7 +275,8 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
     );
     entry.bucket = bucket;
     entry.hasGap = true;
-    return entry.ptr;
+    entry.snapshotDirty = true;
+    return entry;
   }
   const stipple = (
     f: Field,
@@ -271,6 +288,7 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
     slots: number,
     marks: number,
     count: number,
+    jobs?: GpuAuraJob[],
   ) => {
     const { kind, shape, p, R, T, ramp, hues } = f,
       { growth, footX, footY, bend, plate } = p,
@@ -288,8 +306,10 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
         Math.floor(footY + (b.maxY - ROOT_Y + limit) * growth),
       );
     if (top > bottom) return count;
-    const rows = rowBuffer(height * 4),
-      offsets = mem.i32(rows, bottom - top + 1),
+    const rows = jobs ? 0 : rowBuffer(height * 4),
+      offsets = jobs
+        ? new Int32Array(bottom - top + 1)
+        : mem.i32(rows, bottom - top + 1),
       reach = plate.reach * growth;
     let left = width - dx,
       right = -dx - 1;
@@ -306,21 +326,24 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
       );
     }
     if (right < -dx || left >= width - dx) return count;
-    const dist = resident(shape.dist);
+    const dist = jobs ? 0 : resident(shape.dist);
+    let heat: Grid | undefined;
     let gx = 0,
       gy = 0,
       gw = 0,
+      gh = 0,
       grid = 0,
       length = 0;
     if (pluming) {
       gx = Math.floor(b.minX - limit);
       gy = Math.floor(b.minY - limit);
       gw = Math.ceil((b.maxX + limit - gx) / 2) + 2;
-      const gh = Math.ceil((b.maxY + limit - gy) / 2) + 2;
+      gh = Math.ceil((b.maxY + limit - gy) / 2) + 2;
       length = gw * gh * 4;
-      grid = heatGridNative(f, gx, gy, gw, gh);
+      heat = heatGridNative(f, gx, gy, gw, gh);
+      grid = heat.ptr;
     }
-    const colors = mem.u32(inks, 20);
+    const colors = jobs ? new Uint32Array(20) : mem.u32(inks, 20);
     colors.set(ramp);
     let end = 4;
     for (const hue of hues)
@@ -328,10 +351,53 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
         colors.set(hue, end);
         end += 4;
       }
+    const kindIndex = AURA_KINDS.indexOf(kind);
+    if (jobs) {
+      if (heat?.snapshotDirty) {
+        if (!heat.snapshot || heat.snapshot.length < length)
+          heat.snapshot = new Float32Array(length);
+        // queue.writeBuffer copies synchronously, so the next bucket can reuse it.
+        heat.snapshot.set(mem.f32(grid, length));
+        heat.snapshotVersion++;
+        heat.snapshotDirty = false;
+      }
+      jobs.push({
+        kindIndex,
+        left: Math.max(-dx, left),
+        right: Math.min(width - 1 - dx, right),
+        top,
+        bottom,
+        footX,
+        footY,
+        growth,
+        dx,
+        dy,
+        R,
+        T,
+        strength,
+        plateMinY: b.minY,
+        crownMinY: c.minY,
+        crownMaxY: c.maxY,
+        crownCx: c.cx,
+        crownCy: c.cy,
+        crownHalfW: c.halfW,
+        gx,
+        gy,
+        gw,
+        gh,
+        rowOffsets: offsets,
+        dist: shape.dist,
+        heat: heat?.snapshot,
+        heatKey: heat,
+        heatVersion: heat?.snapshotVersion,
+        inks: colors,
+      });
+      return count;
+    }
     mem
       .f64(cfg, 24)
       .set([
-        AURA_KINDS.indexOf(kind),
+        kindIndex,
         width,
         height,
         left,
@@ -384,7 +450,7 @@ export function createBloodStipple({ blood, noise }: BloodContext) {
       }
     } else {
       lastPose.delete(plant);
-      if (lastPose.size >= 64) lastPose.delete(lastPose.keys().next().value!);
+      if (lastPose.size >= 128) lastPose.delete(lastPose.keys().next().value!);
       lastPose.set(plant, pose);
     }
     return blood.bk_aura_stipple(
