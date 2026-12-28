@@ -18,6 +18,29 @@ const mixed = [
   flower(15, "Iris"),
 ];
 
+function clickGroupActions(constituents: typeof mixed) {
+  const split: number[][] = [];
+  const removed: number[][] = [];
+  const list = ConstituentList({
+    sid: 42,
+    constituents,
+    onSplitConstituent: (sid, index) => split.push([sid, index]),
+    onRemoveConstituent: (sid, index) => removed.push([sid, index]),
+  });
+  function clickActions(node: ReactNode) {
+    Children.forEach(node, child => {
+      if (
+        !isValidElement<{ children?: ReactNode; onClick?: () => void }>(child)
+      )
+        return;
+      if (child.type === "button") child.props.onClick?.();
+      else clickActions(child.props.children);
+    });
+  }
+  clickActions(list);
+  return { split, removed };
+}
+
 describe("groupConstituents", () => {
   it("parses repeated YAML once but keeps fallback names local to their slots", () => {
     const spec = "petals: { layers: [{ shape: star }] }";
@@ -38,6 +61,11 @@ describe("groupConstituents", () => {
     }
   });
 
+  it("uses the taxonomy common name before species when name is absent", () => {
+    const spec = "taxonomy: { common_name: Rose }\nspecies: Rosa gallica";
+    expect(groupConstituents([{ index: 3, spec }])[0]?.name).toBe("Rose");
+  });
+
   it("keeps first-seen order and counts only matching names and shapes", () => {
     const groups = groupConstituents(mixed);
     expect(
@@ -55,26 +83,48 @@ describe("groupConstituents", () => {
     expect(new Set(groups.map(group => group.key)).size).toBe(3);
   });
 
-  it("splits and removes the last original slot in each group", () => {
-    const split: number[][] = [];
-    const removed: number[][] = [];
-    const list = ConstituentList({
-      sid: 42,
-      constituents: mixed,
-      onSplitConstituent: (sid, index) => split.push([sid, index]),
-      onRemoveConstituent: (sid, index) => removed.push([sid, index]),
+  it("targets the exact slots for same-shaped roses of different colors", () => {
+    const red = { r: 1, g: 0, b: 0 };
+    const blue = { r: 0, g: 0, b: 1 };
+    const rose = (index: number, color: unknown) => ({
+      index,
+      spec: JSON.stringify({
+        name: "Rose",
+        petals: { layers: [{ shape: "round", color }] },
+      }),
     });
-    function clickActions(node: ReactNode) {
-      Children.forEach(node, child => {
-        if (
-          !isValidElement<{ children?: ReactNode; onClick?: () => void }>(child)
-        )
-          return;
-        if (child.type === "button") child.props.onClick?.();
-        else clickActions(child.props.children);
-      });
-    }
-    clickActions(list);
+    const roses = [
+      rose(2, red),
+      rose(5, { stops: [{ color: blue }] }),
+      rose(8, { stops: [{ color: red }] }),
+    ];
+    expect(groupConstituents(roses).map(group => group.indices)).toEqual([
+      [2, 8],
+      [5],
+    ]);
+    const { split, removed } = clickGroupActions(roses);
+    expect(split).toEqual([
+      [42, 8],
+      [42, 5],
+    ]);
+    expect(removed).toEqual(split);
+  });
+
+  it("keeps nearby shades separate even when they round to the same 4-bit color", () => {
+    const rose = (index: number, r: number) => ({
+      index,
+      spec: `name: Rose\npetals: { layers: [{ shape: round, color: { r: ${r}, g: 0, b: 0 } }] }`,
+    });
+    const { split, removed } = clickGroupActions([rose(3, 0.5), rose(6, 0.56)]);
+    expect(split).toEqual([
+      [42, 3],
+      [42, 6],
+    ]);
+    expect(removed).toEqual(split);
+  });
+
+  it("splits and removes the last original slot in each group", () => {
+    const { split, removed } = clickGroupActions(mixed);
     expect(split).toEqual([
       [42, 11],
       [42, 15],
