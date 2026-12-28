@@ -12,6 +12,7 @@ import {
   containerForCount,
   levelForCount,
   parseArrangementMeta,
+  overridesBySession,
 } from "./arrangements.ts";
 
 const row = (partPath: string, overrideJson: string, forkedFrom = "") => ({
@@ -32,6 +33,25 @@ const dressed = (material: string) =>
       },
     }),
   );
+
+test("a single pass over interleaved overrides keeps session order and UTF-16 seeds", () => {
+  const first = { ...row("constituent:2", "name: 🌷"), sessionId: 1n };
+  const other = { ...row("arrangement", "{}"), sessionId: 2n };
+  const last = { ...row("constituent:0", ""), sessionId: 1n };
+  const grouped = overridesBySession({
+    *[Symbol.iterator]() {
+      yield first;
+      yield other;
+      yield last;
+    },
+  });
+  expect(grouped.get("1")).toEqual([first, last]);
+  expect(grouped.get("2")).toEqual([other]);
+  expect(arrangementFlowers(grouped.get("1")!)).toEqual([
+    { spec: "", sid: 2166136261 },
+    { spec: "name: 🌷", sid: 2638488949 },
+  ]);
+});
 
 describe("arrangementFlowers", () => {
   test("flowers come in slot order, whatever order the rows arrive in, and gaps close", () => {

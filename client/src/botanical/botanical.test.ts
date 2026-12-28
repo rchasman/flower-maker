@@ -7,7 +7,7 @@ import type {
 } from "../spacetime/arrangements.ts";
 import { PLANT_KEY } from "./emitters.ts";
 import { generateSoilBed } from "./bed.ts";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { NOISE } from "./noise.ts";
 import { foliageRamp, inkRamp, packRgba, unpackRgb, oklch } from "./inks.ts";
 import { parsePlantTraits, traitsCacheKey } from "./traits.ts";
@@ -19,6 +19,8 @@ import {
   expandInstances,
   materialAt,
   pickInstance,
+  preparePlacement,
+  updatePreparedTransform,
   texelAt,
 } from "./placement.ts";
 import { composeFrame } from "./canvasPress.ts";
@@ -342,6 +344,41 @@ function installation(count: number, type: StructureType) {
 
 const structures: StructureType[] = ["trough", "parterre", "fountain", "arch"];
 const tiers: StemTier[] = ["back", "middle", "front"];
+
+test("prepared transforms match fresh expansion without touching plate storage", () => {
+  for (const item of [
+    arrangement(0),
+    arrangement(7),
+    ...structures.map(type => installation(36, type)),
+  ]) {
+    const cache = new PlateCache();
+    const placement = { ...item, scale: 0.93, bend: 1 };
+    const prepared = preparePlacement(placement, cache);
+    const originals = prepared.instances.slice();
+    const plant = spyOn(cache, "plant");
+    const get = spyOn(cache, "get");
+    for (const transform of [
+      { x: 15.51, y: 88.23, growth: 0.784, alpha: 0.61 },
+      { x: -2.5, y: 195.5, growth: 0.33, alpha: 0.12 },
+    ]) {
+      const { x, y, growth, alpha } = transform;
+      updatePreparedTransform(prepared, x, y, growth, alpha);
+      const expected = expandInstances(
+        [{ ...placement, ...transform }],
+        new PlateCache(),
+      );
+      expect(prepared.instances).toHaveLength(expected.length);
+      for (const [i, instance] of prepared.instances.entries()) {
+        expect(instance).toBe(originals[i]!);
+        const { plate: _plate, ...fields } = expected[i]!;
+        expect(instance).toMatchObject(fields);
+        expect(prepared.amplitudes[i]).toBe(fields.bend);
+      }
+    }
+    expect(plant).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  }
+});
 
 test("structure lips cover each seated foot and its neighboring pixels", () => {
   for (const type of structures) {

@@ -174,6 +174,7 @@ function color(value: unknown): RGB | undefined {
 // Keep source fields separate from derived traits. Recomputing from an already
 // load-adjusted stem would thicken the neck on every streaming update.
 const snapshots = new WeakMap<PlantTraits, Fields>();
+const sourceYaml = new WeakMap<PlantTraits, string>();
 function merge(old: unknown, next: unknown, key = "", depth = 0): unknown {
   if (depth > 16 || next == null) return old;
   if (Array.isArray(next)) {
@@ -212,6 +213,13 @@ export function parsePlantTraits(
   seed: number,
   previous?: PlantTraits,
 ): PlantTraits {
+  if (
+    previous &&
+    previous.seed === seed &&
+    typeof yamlStr === "string" &&
+    sourceYaml.get(previous) === yamlStr
+  )
+    return previous;
   const raw = parseSpec(yamlStr);
   if (previous && (!raw || Array.isArray(raw))) return previous;
   const spec = obj(merge(previous && snapshots.get(previous), raw));
@@ -525,6 +533,9 @@ export function parsePlantTraits(
     },
   };
   snapshots.set(result, spec);
+  // A streaming update may depend on older fields not present in this YAML.
+  if (!previous && typeof yamlStr === "string" && raw && !Array.isArray(raw))
+    sourceYaml.set(result, yamlStr);
   return result;
 }
 export function atOnto(base: PlantTraits, rawOnto: number): PlantTraits {
@@ -535,67 +546,35 @@ export function atOnto(base: PlantTraits, rawOnto: number): PlantTraits {
   if (snap) snapshots.set(next, snap);
   return next;
 }
+const q = (value: number) => Math.round(value * 256) / 256;
+// Length-prefix free text so even embedded separators cannot alias another key.
+const keyText = (value: string) => `${value.length}:${value}`;
+
 export function traitsCacheKey(
   traits: PlantTraits,
   depthScale: number,
   fanLean: number,
   suppressBasal: boolean,
 ) {
-  const {
-    seed,
-    dna,
-    genus,
-    habit,
-    monocot,
-    cattail,
-    onto,
-    stem,
-    leaves,
-    inflorescence,
-    head,
-    pattern,
-    bloom,
-    wilt,
-    stage,
-    buds,
-    ramps,
-    palePetal,
-    darkPetal,
-    twoTonePetal,
-    ambience,
-  } = traits;
+  const { stem, leaves, inflorescence, head, pattern, buds, ramps, ambience } =
+    traits;
   // Wind and airborne marks are frame inputs, never part of the engraving.
-  return JSON.stringify(
-    [
-      seed,
-      dna,
-      genus,
-      habit,
-      monocot,
-      cattail,
-      onto,
-      stem,
-      leaves,
-      inflorescence,
-      head,
-      pattern,
-      bloom,
-      wilt,
-      stage,
-      buds,
-      ramps,
-      palePetal,
-      darkPetal,
-      twoTonePetal,
-      ambience.glow,
-      ambience.bioPattern,
-      ambience.nectary,
-      depthScale,
-      fanLean,
-      suppressBasal,
-    ],
-    (_, v: unknown) => (typeof v === "number" ? Math.round(v * 256) / 256 : v),
-  );
+  let key = `${q(traits.seed)},${q(traits.dna)},${keyText(traits.genus)},${keyText(traits.habit)},${traits.monocot},${traits.cattail},${q(traits.onto)}`;
+  key += `|${q(stem.height)},${q(stem.width)},${q(stem.curve)},${keyText(stem.style)},${q(stem.thorns)},${keyText(stem.branches)}`;
+  key += `|${q(leaves.form)},${q(leaves.order)},${q(leaves.count)},${q(leaves.size)},${q(leaves.droop)},${keyText(leaves.serration)},${keyText(leaves.variegation)},${keyText(leaves.veins)}`;
+  key += `|${keyText(inflorescence.kind)},${q(inflorescence.heads)},${q(inflorescence.spread)},${inflorescence.grass},${inflorescence.compound}`;
+  key += `|${keyText(head.form)},${keyText(head.fusion)},${q(head.radius)},${q(head.tilt)},${q(head.droop)},${q(head.center)},${head.layers.length}`;
+  for (const layer of head.layers) {
+    key += `|${keyText(layer.shape)},${q(layer.count)},${q(layer.width)},${q(layer.length)},${q(layer.angle)},${q(layer.curl)},${keyText(layer.edge)},${q(layer.curvature)}`;
+  }
+  key += `|${q(pattern.kind)},${q(pattern.scale)},${q(pattern.density)},${q(traits.bloom)},${q(traits.wilt)},${keyText(traits.stage)},${buds.length}`;
+  for (const bud of buds) {
+    key += `|${q(bud.position)},${q(bud.side)},${q(bud.size)},${q(bud.openness)}`;
+  }
+  // Uint32 ramp entries are already integral, so quantization is a no-op.
+  key += `|${ramps.join(",")}|${traits.palePetal},${traits.darkPetal},${traits.twoTonePetal}`;
+  key += `|${q(ambience.glow)},${keyText(ambience.bioPattern)},${q(ambience.nectary)}`;
+  return `${key}|${q(depthScale)},${q(fanLean)},${suppressBasal}`;
 }
 export function genomeToTraits(g: Uint8Array, seed: number) {
   if (g.length !== 16) throw new RangeError("Expected a 16-byte genome");

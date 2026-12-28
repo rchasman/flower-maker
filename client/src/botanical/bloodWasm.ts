@@ -42,18 +42,30 @@ export class BloodMemory {
     };
   }
   // Fixed-size slots keep eviction independent of the WASM allocator.
-  resident<Key>(bytes: number, upload: (ptr: number, key: Key) => void) {
-    const base = this.alloc(32 * bytes);
+  resident<Key>(
+    bytes: number,
+    upload: (ptr: number, key: Key) => void,
+    capacity = 32,
+  ) {
     const slots = new Map<Key, number>();
     return (key: Key) => {
       let ptr = slots.get(key);
       if (ptr !== undefined) slots.delete(key);
       else {
-        if (slots.size === 32) {
+        if (slots.size < capacity) {
+          try {
+            ptr = this.alloc(bytes);
+          } catch (error) {
+            if (!slots.size) throw error;
+            // Keep drawing with the slots that fit in this WASM memory.
+            capacity = slots.size;
+          }
+        }
+        if (ptr === undefined) {
           const oldest = slots.keys().next().value!;
           ptr = slots.get(oldest)!;
           slots.delete(oldest);
-        } else ptr = base + slots.size * bytes;
+        }
         upload(ptr, key);
       }
       slots.set(key, ptr);

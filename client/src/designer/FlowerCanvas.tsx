@@ -23,9 +23,12 @@ import type { BloomBurst } from "../botanical/particles.ts";
 import { buildMarks } from "../botanical/marks.ts";
 import {
   depthScale,
-  expandInstances,
-  pickInstance,
+  isPreparedResident,
+  pickSingleInstance,
+  preparePlacement,
+  updatePreparedTransform,
   roundFoot,
+  type PreparedPlacement,
   type Instance,
   type Placement,
 } from "../botanical/placement.ts";
@@ -36,7 +39,6 @@ import {
   parsePlantTraits,
   type PlantTraits,
 } from "../botanical/traits.ts";
-import { vesselLayout } from "../botanical/vessel.ts";
 import {
   WILT_DURATION_MS,
   wiltKinematics,
@@ -111,13 +113,19 @@ type Drag = {
   grabX: number;
   grabY: number;
 };
-type Plant = {
+type MountedPlacement = {
+  placement: Placement;
+  prepared?: PreparedPlacement;
+  plateDirty: boolean;
+  transformDirty: boolean;
+};
+
+type Plant = MountedPlacement & {
   base: PlantTraits;
   onto: number;
   bucket: number;
   resolved: boolean;
   foot: RenderFlower;
-  placement: Placement;
   wind: WindState;
   glowUntil: number;
   bloomStart: number;
@@ -125,13 +133,14 @@ type Plant = {
   seen: number;
 };
 
-type DyingPlant = Pick<Plant, "foot" | "base" | "placement" | "bucket"> & {
-  constituentsBase: Placement["constituents"];
-  baseBend: number;
-  initialGrowth: number;
-  startedAt: number;
-  shedCount: number;
-};
+type DyingPlant = MountedPlacement &
+  Pick<Plant, "foot" | "base" | "bucket"> & {
+    constituentsBase: Placement["constituents"];
+    baseBend: number;
+    initialGrowth: number;
+    startedAt: number;
+    shedCount: number;
+  };
 
 function petalColor(traits: PlantTraits) {
   const { r, g, b } = unpackRgb(traits.ramps[9]!);
@@ -164,14 +173,20 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     | { pointer: number; x: number; y: number; dragThreshold: number }
     | undefined;
   let revision = 0,
-    dirty = true,
+    orderDirty = true,
+    lastEvictions = 0,
+    overflow = false,
     destroyed = false;
   let press: Press = createCanvasPress();
   let view: PressView = { width: 1, height: 1 },
     ground = new Uint32Array(1);
   let frame: PressFrame = { instances: [] };
-  let instances: Instance[] = [];
-  let amplitudes: number[] = [];
+  const ordered: MountedPlacement[] = [];
+  const instances: Instance[] = [],
+    liveInstances: Instance[] = [];
+  const amplitudes: number[] = [];
+  const bloomBursts: BloomBurst[] = [],
+    gustBursts: BloomBurst[] = [];
   let cssW = 0,
     cssH = 0,
     dpr = 0,
@@ -209,6 +224,9 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       const constituentsBase = placement.constituents?.slice();
       dying.set(sid, {
         foot: { ...foot },
+        prepared: plant.prepared,
+        plateDirty: plant.plateDirty,
+        transformDirty: true,
         base: placement.traits,
         placement: {
           ...placement,
@@ -226,7 +244,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       plants.delete(sid);
       pending.delete(plant);
       arrangements.delete(sid);
-      dirty = true;
+      orderDirty = true;
     },
     updateFlowers(pool, count) {
       // The simulation reuses its slots. Only the active prefix belongs to this tick.
@@ -252,6 +270,8 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           bucket,
           resolved,
           foot: { ...f },
+          plateDirty: true,
+          transformDirty: true,
           placement: {
             id: String(sid),
             x: roundFoot(f.x * ratioX),
@@ -265,7 +285,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           gustStart: -Infinity,
           seen: revision,
         });
-        dirty = true;
+        orderDirty = true;
       }
       for (const [sid, p] of plants) {
         if (p.seen === revision) continue;
@@ -273,7 +293,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         plants.delete(sid);
         if (drag?.sid === sid) cancelDrag();
         arrangements.delete(sid);
-        dirty = true;
+        orderDirty = true;
       }
     },
     setOntogeny(next) {
@@ -300,13 +320,28 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
           p.resolved = true;
           p.bucket = 128;
           p.placement.traits = atOnto(p.base, 1);
-          dirty = true;
+          p.plateDirty = true;
         } else pending.add(p);
       }
       specs = new Map(next);
     },
     setArrangement(sid, flowers, meta) {
-      const group = bouquet(flowers, meta, arrangements.get(sid)?.constituents);
+      const previous = arrangements.get(sid);
+      const group = bouquet(flowers, meta, previous?.constituents);
+      if (
+        group === previous ||
+        (group &&
+          previous &&
+          group.constituents.length === previous.constituents.length &&
+          group.constituents.every(
+            (stem, i) => stem === previous.constituents[i],
+          ) &&
+          JSON.stringify(group.adornment) ===
+            JSON.stringify(previous.adornment) &&
+          JSON.stringify(group.composition) ===
+            JSON.stringify(previous.composition))
+      )
+        return;
       if (group) arrangements.set(sid, group);
       else arrangements.delete(sid);
       const p = plants.get(sid);
@@ -314,7 +349,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         p.placement.constituents = group?.constituents;
         p.placement.adornment = group?.adornment;
         p.placement.composition = group?.composition;
-        dirty = true;
+        p.plateDirty = true;
       }
     },
   };
@@ -343,7 +378,122 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     return target;
   }
 
+  function updateTransform(
+    plant: MountedPlacement,
+    foot: RenderFlower,
+    scale: number,
+    growth: number,
+    alpha: number,
+  ) {
+    const p = plant.placement;
+    const x = roundFoot(foot.x * ratioX, p.x),
+      y = roundFoot(foot.y * ratioY, p.y);
+    if (scale !== p.scale) {
+      p.scale = scale;
+      plant.plateDirty = true;
+    }
+    if (x === p.x && y === p.y && growth === p.growth && alpha === p.alpha)
+      return;
+    if (y !== p.y) orderDirty = true;
+    p.x = x;
+    p.y = y;
+    p.growth = growth;
+    p.alpha = alpha;
+    plant.transformDirty = true;
+  }
+
+  function rebuild(plant: MountedPlacement) {
+    plant.prepared = preparePlacement(plant.placement, cache);
+    plant.plateDirty = false;
+    plant.transformDirty = false;
+    orderDirty = true;
+  }
+
+  function activePlatesFit(count: number) {
+    if (count <= cache.capacity) return true;
+    // Multiple placements can reference the same plate, even after its eviction.
+    const distinct = new Set<Instance["plate"]>();
+    for (const plant of ordered) {
+      for (const instance of plant.prepared!.instances) {
+        distinct.add(instance.plate);
+        if (distinct.size > cache.capacity) return false;
+      }
+    }
+    return true;
+  }
+
+  function refreshInstances() {
+    if (orderDirty) {
+      ordered.length = 0;
+      for (const plant of plants.values()) ordered.push(plant);
+      for (const plant of dying.values()) ordered.push(plant);
+      ordered.sort((a, b) => a.placement.y - b.placement.y);
+    }
+    // Grow for the active garden, not for historical growth and wilt buckets.
+    let count = 0;
+    for (const plant of ordered) {
+      const stems = plant.placement.constituents?.length ?? 0;
+      count += stems ? stems + 2 : 1;
+    }
+    if (
+      count > cache.capacity &&
+      press.maxPlates &&
+      cache.capacity < press.maxPlates
+    ) {
+      cache.setCapacity(
+        Math.min(press.maxPlates, Math.max(count, cache.capacity * 2)),
+      );
+      if (overflow) orderDirty = true;
+    }
+    let rebuilt = false;
+    for (const plant of ordered) {
+      if (plant.plateDirty || !plant.prepared) {
+        rebuild(plant);
+        rebuilt = true;
+      } else if (plant.transformDirty) {
+        const { x, y, growth = 1, alpha = 1 } = plant.placement;
+        updatePreparedTransform(plant.prepared, x, y, growth, alpha);
+        plant.transformDirty = false;
+      }
+    }
+    // A new plate can retire a previously unchanged plant's slot. When the
+    // active set fits, each repair moves its keys to the LRU tail, so those
+    // keys cannot be evicted again during this refresh. In an oversized frame
+    // retain evicted plates locally instead of cycling through the atlas.
+    if (lastEvictions !== cache.evictions || (overflow && orderDirty)) {
+      const fits = activePlatesFit(count);
+      do {
+        lastEvictions = cache.evictions;
+        for (const plant of ordered) {
+          if (isPreparedResident(plant.prepared!, cache)) continue;
+          orderDirty = true;
+          if (!fits) continue;
+          rebuild(plant);
+          rebuilt = true;
+        }
+      } while (lastEvictions !== cache.evictions);
+    }
+    if (!orderDirty) return;
+    instances.length = amplitudes.length = 0;
+    overflow = false;
+    for (const plant of ordered) {
+      const prepared = plant.prepared!;
+      for (let i = 0; i < prepared.instances.length; i++) {
+        const instance = prepared.instances[i]!;
+        if (count > cache.capacity && !cache.isResident(instance)) {
+          instance.tile = -1;
+          overflow = true;
+        }
+        instances.push(instance);
+        amplitudes.push(prepared.amplitudes[i]!);
+      }
+    }
+    if (rebuilt) cache.uploadDirty(press);
+    orderDirty = false;
+  }
+
   function draw(now: number) {
+    liveInstances.length = bloomBursts.length = gustBursts.length = 0;
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
     if (!reduced.matches) time += dt;
@@ -414,7 +564,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       pending.delete(plant);
       plant.bucket = Math.round(plant.onto * 128);
       plant.placement.traits = atOnto(plant.base, plant.bucket / 128);
-      dirty = true;
+      plant.plateDirty = true;
       if (--remaining === 0) break;
     }
     function breathing(seed: number, ambience: Instance["ambience"]) {
@@ -425,31 +575,15 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         intensity * (0.65 + 0.35 * Math.sin(time * 2.4 + (seed & 255) * 0.025))
       );
     }
-    for (const {
-      foot,
-      placement: p,
-      wind,
-      glowUntil,
-      bloomStart,
-      onto,
-    } of plants.values()) {
-      const x = roundFoot(foot.x * ratioX, p.x),
-        y = roundFoot(foot.y * ratioY, p.y);
-      const scale = depthScale(bed, foot.y, p.scale);
-      if (
-        x !== p.x ||
-        y !== p.y ||
-        scale !== p.scale ||
-        p.growth !== foot.scale ||
-        p.alpha !== foot.alpha
-      ) {
-        p.x = x;
-        p.y = y;
-        p.scale = scale;
-        p.growth = foot.scale;
-        p.alpha = foot.alpha;
-        dirty = true;
-      }
+    for (const plant of plants.values()) {
+      const { foot, placement: p, wind, glowUntil, bloomStart, onto } = plant;
+      updateTransform(
+        plant,
+        foot,
+        depthScale(bed, foot.y, p.scale),
+        foot.scale,
+        foot.alpha,
+      );
       const held = drag?.started && drag.sid === foot.sid;
       const lead = p.constituents?.[0] ?? p.traits;
       p.bend = wind.update(
@@ -477,47 +611,38 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
         (progress >= 1 && d.shedCount === SHED_STAGES.length)
       ) {
         dying.delete(sid);
-        dirty = true;
+        orderDirty = true;
         continue;
       }
       const { wilt, alpha, growth, sag } = wiltKinematics(
         progress,
         d.base.seed,
       );
-      const bucket = Math.round(wilt * 16);
+      const count = d.constituentsBase?.length ?? 0;
+      let steps = 16;
+      if (count > 24) steps = 4;
+      else if (count > 12) steps = 8;
+      const bucket = Math.round(wilt * steps);
       const p = d.placement;
       if (bucket !== d.bucket) {
         d.bucket = bucket;
-        p.traits = wiltTraits(d.base, bucket / 16);
+        p.traits = wiltTraits(d.base, bucket / steps);
         p.constituents = d.constituentsBase?.map(c =>
-          wiltTraits(c, bucket / 16),
+          wiltTraits(c, bucket / steps),
         );
-        dirty = true;
+        d.plateDirty = true;
       }
-      p.x = roundFoot(d.foot.x * ratioX, p.x);
-      p.y = roundFoot(d.foot.y * ratioY, p.y);
-      p.scale = depthScale(bed, d.foot.y, p.scale);
-      p.alpha = alpha;
-      p.growth = d.initialGrowth * growth;
+      updateTransform(
+        d,
+        d.foot,
+        depthScale(bed, d.foot.y, p.scale),
+        d.initialGrowth * growth,
+        alpha,
+      );
       p.bend = d.baseBend + sag;
       p.pulse = breathing(p.traits.seed, p.traits.ambience);
     }
-    if (dirty) {
-      // Expand at unit bend once to retain the exact per-stem amplitudes and rigid vessels.
-      instances = expandInstances(
-        [...plants.values(), ...dying.values()].map(p => ({
-          ...p.placement,
-          bend: 1,
-        })),
-        cache,
-      );
-      amplitudes = instances.map(instance => instance.bend);
-      cache.uploadDirty(press);
-      dirty = false;
-    }
-    const liveInstances: Instance[] = [];
-    const bloomBursts: BloomBurst[] = [],
-      gustBursts: BloomBurst[] = [];
+    refreshInstances();
     for (let i = 0; i < instances.length; i++) {
       const instance = instances[i]!;
       const sid = Number(instance.id);
@@ -525,22 +650,6 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
       const fading = dying.get(sid);
       const p = live?.placement ?? fading?.placement;
       if (!p) continue;
-      if (fading) {
-        instance.alpha = p.alpha ?? 1;
-        instance.growth = p.growth ?? 1;
-        // Keep stems seated in the shrinking vessel between plate changes.
-        if (
-          p.constituents &&
-          (instance.part === "rear" || instance.part === "front")
-        ) {
-          const { mouthY } = vesselLayout(
-            p.adornment,
-            p.constituents.length,
-            p.scale ?? 1,
-          );
-          instance.footY = p.y + roundFoot(mouthY * instance.growth);
-        }
-      }
       instance.pulse = p.constituents?.length
         ? breathing(instance.seed, instance.ambience)
         : p.pulse;
@@ -690,7 +799,6 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     ecology.resize(view.width, view.height);
     ground = generateSoilBed(width, height, BED_TOP);
     press.resize(view, ground);
-    dirty = true;
     draw(performance.now());
   }
 
@@ -698,6 +806,12 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     const old = press;
     next.canvas.className = "flower-canvas-el";
     next.resize(view, ground);
+    if (
+      next.maxPlates &&
+      next.maxPlates > cache.capacity &&
+      instances.length > cache.capacity
+    )
+      orderDirty = true;
     cache.uploadDirty(next);
     next.draw(frame);
     old.canvas.replaceWith(next.canvas);
@@ -738,23 +852,28 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     };
   }
   function pick(x: number, y: number, hitPad: number) {
-    const live = instances.filter(instance => plants.has(Number(instance.id)));
-    const vx = x * ratioX;
-    const vy = y * ratioY;
+    const vx = x * ratioX,
+      vy = y * ratioY;
     const { shakeX, shakeY } = frame;
-    const exact = pickInstance(live, vx, vy, shakeX, shakeY);
-    if (exact) return plants.get(Number(exact.id))?.foot;
-
-    // Preserve draw order for ties, but prefer the closest plant in overlapping hit boxes.
+    // Exact hits win over padding; nearest padded foot wins ties in reverse draw order.
     let closest: RenderFlower | undefined;
     let limit = Infinity;
-    for (let i = live.length - 1; i >= 0; i--) {
-      const instance = live[i]!;
-      const foot = plants.get(Number(instance.id))!.foot;
+    for (let i = instances.length - 1; i >= 0; i--) {
+      const instance = instances[i]!;
+      const foot = plants.get(Number(instance.id))?.foot;
+      if (!foot) continue;
+      const hit = pickSingleInstance(
+        instance,
+        vx,
+        vy,
+        shakeX,
+        shakeY,
+        hitPad * ratioX,
+      );
+      if (hit === "exact") return foot;
+      if (!hit) continue;
       const distance = Math.hypot(x - foot.x, y - foot.y);
       if (distance >= limit) continue;
-      if (!pickInstance([instance], vx, vy, shakeX, shakeY, hitPad * ratioX))
-        continue;
       closest = foot;
       limit = distance;
     }
@@ -898,7 +1017,7 @@ function mountStage(stage: HTMLDivElement, props: () => FlowerCanvasProps) {
     animation = requestAnimationFrame(tick);
     if (dpr !== window.devicePixelRatio) resize();
     else if (
-      dirty ||
+      orderDirty ||
       plants.size ||
       dying.size > 0 ||
       ecology.active ||

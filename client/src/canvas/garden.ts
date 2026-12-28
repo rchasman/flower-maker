@@ -24,6 +24,10 @@ export function depthScale(bed: Bed, y: number): number {
   return DEPTH_SCALE[0] + (DEPTH_SCALE[1] - DEPTH_SCALE[0]) * t;
 }
 
+// Only immutable bouquet constituents are shared across sessions. Streaming
+// plants can carry prior fields and must never populate this cache.
+const constituentTraits = new Map<string, PlantTraits>();
+
 /** Both surfaces dress a bouquet on its current rung, even while the new AI colors stream in. */
 export function bouquet(
   flowers: readonly ArrangementFlower[] | null | undefined,
@@ -33,7 +37,16 @@ export function bouquet(
   if (!flowers || flowers.length < 2) return;
   const constituents = flowers.map(({ spec, sid }, index) => {
     const prior = previous?.[index];
-    return parsePlantTraits(spec, sid, prior?.seed === sid ? prior : undefined);
+    if (prior?.seed === sid) return parsePlantTraits(spec, sid, prior);
+    const key = `${sid}\0${spec}`;
+    const cached = constituentTraits.get(key);
+    if (cached) return cached;
+    const traits = parsePlantTraits(spec, sid);
+    if (constituentTraits.size >= 512) {
+      constituentTraits.delete(constituentTraits.keys().next().value!);
+    }
+    constituentTraits.set(key, traits);
+    return traits;
   });
   const style = meta?.adornment_spec;
   const rung = containerForCount(

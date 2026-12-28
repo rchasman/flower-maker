@@ -151,12 +151,41 @@ export function wireToWasm(
   applyBed();
   const specOf = (sid: bigint): string | undefined =>
     conn.db.flowerSpec.sessionId.find(sid)?.spec;
-  const pushArrangement = (sid: bigint) => {
-    const bySession = overridesBySession([...conn.db.partOverride.iter()]);
+  const { flowerSession, flowerSpec, partOverride } = conn.db;
+  // Keep archived parents available for inherited looks. Only override deletes
+  // remove rows, not session status changes or session deletes.
+  const bySession = new Map<string, Map<bigint | string, FlowerPartOverride>>();
+  const rowKey = (row: FlowerPartOverride) =>
+    typeof row.id === "bigint" ? row.id : row.partPath;
+  const store = (row: FlowerPartOverride) => {
+    const id = String(row.sessionId);
+    let rows = bySession.get(id);
+    if (!rows) {
+      rows = new Map();
+      bySession.set(id, rows);
+    }
+    const key = rowKey(row);
+    const old = rows.get(key);
+    if (
+      old &&
+      old.partPath === row.partPath &&
+      old.overrideJson === row.overrideJson &&
+      old.forkedFrom === row.forkedFrom
+    )
+      return false;
+    rows.set(key, row);
+    return true;
+  };
+  for (const row of partOverride.iter()) store(row);
+  const pushArrangement = (
+    sid: bigint,
+    source: Parameters<typeof inheritedMeta>[1] = bySession,
+  ) => {
+    const id = String(sid);
     canvas.setArrangement(
       Number(sid),
-      arrangementFlowers(bySession.get(String(sid)) ?? []),
-      inheritedMeta(String(sid), bySession),
+      arrangementFlowers(source.get(id) ?? []),
+      inheritedMeta(id, source),
     );
   };
   const place = (session: FlowerSession, spec: string) => {
@@ -175,10 +204,15 @@ export function wireToWasm(
     sim.upsert_flower(session.id, spec, x, y);
   });
 
-  const { flowerSession, flowerSpec, partOverride } = conn.db;
   const onInsert = (_ctx: unknown, session: FlowerSession) => {
     if (!isShown(session)) return;
-    pushArrangement(session.id);
+    // Inherit from the whole transaction, but only consume this session's
+    // callbacks. Other sessions still need to draw their pending changes.
+    const id = String(session.id);
+    const live = overridesBySession(partOverride.iter());
+    bySession.delete(id);
+    for (const row of live.get(id) ?? []) store(row);
+    pushArrangement(session.id, live);
     // WASM requires a YAML mapping. The first real spec updates this body in place.
     place(session, specOf(session.id) || "name: Sprout\n");
   };
@@ -201,16 +235,43 @@ export function wireToWasm(
   };
   const onSpecUpdate = (ctx: unknown, _old: FlowerSpec, next: FlowerSpec) =>
     onSpec(ctx, next);
-  const onOverride = (_ctx: unknown, row: FlowerPartOverride) => {
+  const refresh = (sid: bigint) => {
     // Cascading deletes must not strip a bouquet before its session snapshot.
-    if (conn.db.flowerSession.id.find(row.sessionId))
-      pushArrangement(row.sessionId);
+    if (flowerSession.id.find(sid)) pushArrangement(sid);
+  };
+  const remove = (row: FlowerPartOverride) => {
+    const id = String(row.sessionId);
+    const rows = bySession.get(id);
+    const key = rowKey(row);
+    if (typeof key === "string") {
+      // A replacement can arrive before the old row's delete at the same path.
+      const current = rows?.get(key);
+      if (
+        !current ||
+        current.overrideJson !== row.overrideJson ||
+        current.forkedFrom !== row.forkedFrom
+      )
+        return false;
+    }
+    if (!rows?.delete(key)) return false;
+    if (!rows.size) bySession.delete(id);
+    return true;
+  };
+  const onOverride = (_ctx: unknown, row: FlowerPartOverride) => {
+    if (store(row)) refresh(row.sessionId);
+  };
+  const onOverrideDelete = (_ctx: unknown, row: FlowerPartOverride) => {
+    if (remove(row)) refresh(row.sessionId);
   };
   const onOverrideUpdate = (
     ctx: unknown,
-    _old: FlowerPartOverride,
+    old: FlowerPartOverride,
     next: FlowerPartOverride,
-  ) => onOverride(ctx, next);
+  ) => {
+    if (old.sessionId !== next.sessionId) onOverrideDelete(ctx, old);
+    else if (rowKey(old) !== rowKey(next)) remove(old);
+    onOverride(ctx, next);
+  };
 
   flowerSession.onInsert(onInsert);
   flowerSession.onUpdate(onUpdate);
@@ -219,7 +280,7 @@ export function wireToWasm(
   flowerSpec.onUpdate(onSpecUpdate);
   partOverride.onInsert(onOverride);
   partOverride.onUpdate(onOverrideUpdate);
-  partOverride.onDelete(onOverride);
+  partOverride.onDelete(onOverrideDelete);
 
   return () => {
     flowerSession.removeOnInsert(onInsert);
@@ -229,7 +290,7 @@ export function wireToWasm(
     flowerSpec.removeOnUpdate(onSpecUpdate);
     partOverride.removeOnInsert(onOverride);
     partOverride.removeOnUpdate(onOverrideUpdate);
-    partOverride.removeOnDelete(onOverride);
+    partOverride.removeOnDelete(onOverrideDelete);
     if (bedSim === sim) bedSim = null;
   };
 }

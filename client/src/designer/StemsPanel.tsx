@@ -1,6 +1,7 @@
 import { arrangementLevelLabel } from "../data/arrangementLevels.ts";
-import { parseSpec } from "../lib/utils.ts";
+import { useState } from "react";
 import {
+  isConstituent,
   levelForCount,
   type ArrangementMeta,
 } from "../spacetime/arrangements.ts";
@@ -8,7 +9,7 @@ import type { FlowerSession, FlowerPartOverride } from "../spacetime/types.ts";
 import {
   ConstituentList,
   constituentsFrom,
-  flowerName,
+  flowerLabel,
   type ConstituentActions,
 } from "./ConstituentList.tsx";
 
@@ -44,10 +45,9 @@ export function StemsPanel({
         const sid = Number(session.id);
         const name =
           arrangementMetaMap.get(sid)?.name ??
-          flowerName(parseSpec(specBySessionId.get(sid)) ?? {}, session.prompt);
-        const constituents = constituentsFrom(
-          overridesBySessionId.get(String(session.id)) ?? [],
-        );
+          flowerLabel(specBySessionId.get(sid) ?? "").parsedName ??
+          session.prompt;
+        const rows = overridesBySessionId.get(String(session.id));
         return (
           <article className="stem-row" key={sid}>
             <div className="stem-row__main">
@@ -79,20 +79,38 @@ export function StemsPanel({
                 Delete
               </button>
             </div>
-            {constituents.length > 0 && (
-              <details className="stem-members">
-                <summary>In this bouquet</summary>
-                <ConstituentList
-                  sid={sid}
-                  constituents={constituents}
-                  onSplitConstituent={onSplitConstituent}
-                  onRemoveConstituent={onRemoveConstituent}
-                />
-              </details>
+            {rows?.some(isConstituent) && (
+              <BouquetMembers
+                sid={sid}
+                rows={rows}
+                onSplitConstituent={onSplitConstituent}
+                onRemoveConstituent={onRemoveConstituent}
+              />
             )}
           </article>
         );
       })}
     </div>
+  );
+}
+
+function BouquetMembers({
+  rows,
+  ...actions
+}: ConstituentActions & {
+  sid: number;
+  rows: readonly FlowerPartOverride[];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="stem-members"
+      onToggle={event => setOpen(event.currentTarget.open)}
+    >
+      <summary>In this bouquet</summary>
+      {open && (
+        <ConstituentList {...actions} constituents={constituentsFrom(rows)} />
+      )}
+    </details>
   );
 }

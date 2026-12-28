@@ -106,29 +106,34 @@ export async function tryCreateWebGpuPress(
       size,
       usage: usage | GPUBufferUsage.COPY_DST,
     });
-  const {
-    params,
-    light,
-    emitters,
-    plates,
-    fields,
-    ramps,
-    noise,
-    initialPlants,
-  } = allocate(() => {
+  const maxBinding = Math.min(
+    device.limits.maxStorageBufferBindingSize,
+    device.limits.maxBufferSize,
+  );
+  const maxPlates = Math.max(
+    CAPACITY,
+    Math.min(1024, Math.floor(maxBinding / (TILE_W * TILE_H * 4))),
+  );
+  let atlasCapacity = CAPACITY;
+  const atlas = (capacity: number) => {
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
+    const bytes = capacity * TILE_W * TILE_H * 4;
+    return {
+      plates: buffer("Material plates", bytes, usage),
+      fields: buffer("Engraved fields", bytes, usage),
+      ramps: buffer("Pigments", capacity * 32 * 4, usage),
+    };
+  };
+  let { plates, fields, ramps } = allocate(() => atlas(atlasCapacity));
+  const { params, light, emitters, noise, initialPlants } = allocate(() => {
     context.configure({ device, format, alphaMode: "opaque" });
     const params = buffer("View", 16, GPUBufferUsage.UNIFORM);
-    const plates = buffer("Material plates", CAPACITY * TILE_W * TILE_H * 4),
-      ramps = buffer("Pigments", CAPACITY * 32 * 4);
     const noise = buffer("Stipple", 4096 * 4);
     device.queue.writeBuffer(noise, 0, Uint32Array.from(NOISE));
     return {
       params,
       emitters: buffer("Emitters", EMITTER_WORDS * 4, GPUBufferUsage.UNIFORM),
       light: buffer("Light", 32, GPUBufferUsage.UNIFORM),
-      plates,
-      fields: buffer("Engraved fields", CAPACITY * TILE_W * TILE_H * 4),
-      ramps,
       noise,
       initialPlants: buffer("Plants", 1024 * CAPACITY),
     };
@@ -136,6 +141,8 @@ export async function tryCreateWebGpuPress(
   let plants = initialPlants,
     words = new Int32Array(plants.size / 4);
   let soil: Uint32Array;
+  let fallbackPixels = new Uint32Array(0),
+    fallbackVis = new Uint32Array(0);
   const uploadedEngravings: (ReturnType<typeof engravedPlate> | undefined)[] =
     [];
   let marks: GPUBuffer,
@@ -187,6 +194,24 @@ export async function tryCreateWebGpuPress(
       ],
     });
   };
+  const ensureAtlasCapacity = (tile: number) => {
+    if (tile < atlasCapacity || atlasCapacity === maxPlates) return;
+    const next = Math.min(maxPlates, Math.max(atlasCapacity * 2, tile + 1));
+    allocate(() => {
+      const larger = atlas(next);
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(plates, 0, larger.plates, 0, plates.size);
+      encoder.copyBufferToBuffer(fields, 0, larger.fields, 0, fields.size);
+      encoder.copyBufferToBuffer(ramps, 0, larger.ramps, 0, ramps.size);
+      device.queue.submit([encoder.finish()]);
+      plates.destroy();
+      fields.destroy();
+      ramps.destroy();
+      ({ plates, fields, ramps } = larger);
+      atlasCapacity = next;
+      if (resolved) bind();
+    });
+  };
   function releaseView() {
     marks?.destroy();
     ground?.destroy();
@@ -195,6 +220,7 @@ export async function tryCreateWebGpuPress(
   }
   return {
     kind: "webgpu",
+    maxPlates,
     canvas,
     resize(next, bed) {
       allocate(() => {
@@ -228,6 +254,8 @@ export async function tryCreateWebGpuPress(
       });
     },
     upload(tile, plate) {
+      ensureAtlasCapacity(tile);
+      if (tile < 0 || tile >= atlasCapacity) return;
       // Engraving also needs the instance seed, supplied at draw time.
       uploadedEngravings[tile] = undefined;
       const inks = plate.ramps;
@@ -258,8 +286,14 @@ export async function tryCreateWebGpuPress(
         E.byteOffset,
         E.byteLength,
       );
+      let beyondAtlas = false;
       const list = packDrawList(frame, words, p => {
         const { plate, seed, tile } = p;
+        ensureAtlasCapacity(tile);
+        if (tile >= atlasCapacity) {
+          beyondAtlas = true;
+          return;
+        }
         const engraving = engravedPlate(plate, seed, p.ambience?.bioPattern);
         if (uploadedEngravings[tile] !== engraving) {
           device.queue.writeBuffer(
@@ -275,7 +309,8 @@ export async function tryCreateWebGpuPress(
           uploadedEngravings[tile] = engraving;
         }
       });
-      const { cursor, maxWidth, maxHeight, overflow } = list;
+      const { cursor, maxWidth, maxHeight } = list;
+      const overflow = list.overflow || beyondAtlas;
       if (list.words !== words)
         allocate(() => {
           plants.destroy();
@@ -316,18 +351,14 @@ export async function tryCreateWebGpuPress(
       }
       if (overflow) {
         // A frame with more unique plates than GPU slots still renders in full.
-        const pixels = new Uint32Array(width * height);
-        composeFrame(
-          pixels,
-          new Uint32Array(pixels.length),
-          view,
-          soil,
-          [],
-          frame,
-        );
+        if (fallbackPixels.length !== width * height) {
+          fallbackPixels = new Uint32Array(width * height);
+          fallbackVis = new Uint32Array(width * height);
+        }
+        composeFrame(fallbackPixels, fallbackVis, view, soil, [], frame);
         device.queue.writeTexture(
           { texture: resolved },
-          pixels,
+          fallbackPixels,
           { bytesPerRow: width * 4 },
           [width, height],
         );
@@ -335,7 +366,8 @@ export async function tryCreateWebGpuPress(
         if (instances.length) {
           const x = Math.ceil(maxWidth / 8),
             y = Math.ceil(maxHeight / 8);
-          run(shadowPipeline, shadowGroup, x, y, instances.length * 3);
+          if (list.maxCasts > 0)
+            run(shadowPipeline, shadowGroup, x, y, instances.length * 3);
           run(splat, splatGroup, x, y, instances.length);
         }
         run(resolve, resolveGroup, Math.ceil(width / 8), Math.ceil(height / 8));

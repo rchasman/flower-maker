@@ -55,7 +55,8 @@ export interface MarkOptions {
 // Reuse the working planes, but never expose them to callers retaining a frame.
 let slots = new Uint32Array(0),
   stamps = new Uint32Array(0),
-  frameStamp = 0;
+  frameStamp = 0,
+  lastWordsLen = 512;
 export function buildMarks(
   view: PressView,
   instances: readonly Instance[],
@@ -85,7 +86,7 @@ export function buildMarksReference(
   }
   frameStamp++;
   let count = 0;
-  let words = new Uint32Array(Math.min(size, 256) * 2);
+  let words = new Uint32Array(Math.min(size * 2, Math.max(512, lastWordsLen)));
   function put(x: number, y: number, color: number, groundOnly = false) {
     x = Math.round(x) + dx;
     y = Math.round(y) + dy;
@@ -130,7 +131,12 @@ export function buildMarksReference(
     lit,
     (x, y) => stamps[x + dx + (y + dy) * width] === frameStamp,
   );
-  return { count, words: words.subarray(0, count * 2) };
+  const needed = count * 2;
+  if (needed > lastWordsLen) lastWordsLen = Math.ceil(needed / 512) * 512;
+  else if (needed < lastWordsLen / 2)
+    // Keep complete index/color pairs so put() always reaches the growth threshold.
+    lastWordsLen = Math.max(512, 2 * Math.floor((lastWordsLen * 0.75) / 2));
+  return { count, words: words.subarray(0, needed) };
 }
 function ringColor(p: Instance, options: MarkOptions) {
   if (p.id === options.targetId) return 13;
@@ -159,6 +165,12 @@ function contact(p: Instance, ring: number, put: Plot) {
     }
 }
 
+function hasEffects(p: Instance) {
+  return (
+    p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel"
+  );
+}
+
 function appendEffects(
   height: number,
   instances: readonly Instance[],
@@ -172,12 +184,12 @@ function appendEffects(
     appendCritterShadows(put, options.critters, occupied, height);
     appendCritters(put, lit, options.critters, true);
   }
-  const plants = instances.filter(
-    p =>
-      p.alpha > 0 && p.growth > 0 && p.part !== "back" && p.part !== "vessel",
-  );
-  for (const p of plants) appendAuraMarks(lit, p, time);
-  for (const p of plants) {
+  for (const p of instances) {
+    if (!hasEffects(p)) continue;
+    appendAuraMarks(lit, p, time);
+  }
+  for (const p of instances) {
+    if (!hasEffects(p)) continue;
     appendParticleMarks(lit, p, time);
     appendGrowthMotes(lit, p, time);
   }

@@ -7,7 +7,7 @@ import type {
 import type { StructureLayout } from "./structures.ts";
 import type { PlantTraits } from "./traits.ts";
 import { ROOT_X, ROOT_Y, TILE_W, TILE_H, type Plate } from "./bake.ts";
-import { CAPACITY, PlateCache, type SlottedPlate } from "./plates.ts";
+import type { PlateCache, SlottedPlate } from "./plates.ts";
 import { bakeVesselPlates, vesselLayout } from "./vessel.ts";
 import { swayOffset } from "./wind.ts";
 import { grainAt } from "./noise.ts";
@@ -100,115 +100,209 @@ function seatStem(l: StructureLayout, slot: StemPlacement) {
   };
 }
 
+export interface PreparedPlacement {
+  instances: Instance[];
+  amplitudes: number[];
+  offsetsX: number[];
+  offsetsY: number[];
+  scale: number;
+  baseHalf: number;
+}
+
+export function preparePlacement(
+  item: Placement,
+  cache: PlateCache,
+): PreparedPlacement {
+  const instances: Instance[] = [];
+  const amplitudes = [1],
+    offsetsX = [0],
+    offsetsY = [0];
+  const {
+    id,
+    traits,
+    scale = 1,
+    growth = 1,
+    alpha = 1,
+    glow = 0,
+    constituents,
+    adornment,
+  } = item;
+  const footX = roundFoot(item.x),
+    footY = roundFoot(item.y),
+    seed = traits.seed;
+  const common = {
+    id,
+    footX,
+    footY,
+    groundX: footX,
+    groundY: footY,
+    growth,
+    bend: 1,
+    seed,
+    alpha,
+    glow,
+    pulse: item.pulse ?? 0,
+    onto: traits.onto,
+  };
+  if (!constituents?.length) {
+    instances.push({
+      ...cache.plant(traits, scale),
+      ...common,
+      part: "single",
+      ambience: traits.ambience,
+    });
+    return {
+      instances,
+      amplitudes,
+      offsetsX,
+      offsetsY,
+      scale,
+      baseHalf: 0,
+    };
+  }
+  const edits = traits.ambience;
+  const count = constituents.length,
+    key = JSON.stringify([adornment, count, seed, scale]);
+  let vessel: ReturnType<typeof bakeVesselPlates> | undefined;
+  const getVessel = () =>
+    (vessel ??= bakeVesselPlates(adornment, count, seed, scale));
+  const back = cache.get("back" + key, () => getVessel().back);
+  const front = cache.get("front" + key, () => getVessel().front);
+  const { mouth, baseHalf, tie, wrap, top, lipDrop, structure } = vesselLayout(
+    adornment,
+    count,
+    scale,
+    seed,
+  );
+  const bouquet = { ...common, baseR: baseHalf * scale * growth };
+  let spread = 0.72;
+  if (tie) spread = 0.35;
+  else if (wrap) spread = 0.55;
+  const bury = tie ? 0 : 2;
+  amplitudes[0] = 0;
+  instances.push({ ...back, ...bouquet, bend: 0, part: "back" });
+  const slots = stemSlots(count, item.composition);
+  if (structure || item.composition) slots.sort(drawOrder);
+  for (const slot of slots) {
+    const { index: i, tier, x } = slot;
+    const plant = constituents[i]!;
+    let { height, lean } = slot;
+    let dx: number, y: number;
+    if (structure) {
+      ({ dx, y, height, lean } = seatStem(structure, slot));
+    } else {
+      const span = count < 12 && !item.composition ? 1 : rows[tier].span;
+      dx = mouth * spread * span * x;
+      y = top + lipDrop(dx) + bury;
+    }
+    const lead = i === 0;
+    const ambience =
+      (lead && (edits.aura || edits.particles.length)) ||
+      edits.bioPattern ||
+      edits.iridescence
+        ? {
+            ...plant.ambience,
+            ...(lead &&
+              edits.aura && {
+                aura: edits.aura,
+                auraColor: edits.auraColor,
+                auraRadius: edits.auraRadius,
+                auraSpeed: edits.auraSpeed,
+              }),
+            ...(edits.bioPattern && {
+              bioPattern: edits.bioPattern,
+              bioColor: edits.bioColor,
+              bioIntensity: edits.bioIntensity,
+            }),
+            ...(lead &&
+              edits.particles.length && {
+                particles: edits.particles,
+                particleColors: edits.particleColors,
+              }),
+            iridescence: edits.iridescence || plant.ambience.iridescence,
+          }
+        : plant.ambience;
+    const amplitude = 0.94 + 0.12 * ((plant.seed & 255) / 255);
+    amplitudes.push(amplitude);
+    offsetsX.push(dx);
+    offsetsY.push(y);
+    instances.push({
+      ...bouquet,
+      ...cache.plant(
+        ambience === plant.ambience ? plant : { ...plant, ambience },
+        scale * height,
+        lean,
+        true,
+      ),
+      seed: plant.seed,
+      footX: footX + roundFoot(dx * scale * growth),
+      footY: footY + roundFoot(y * scale * growth),
+      bend: amplitude,
+      part: tier === "front" ? "front" : "rear",
+      ambience,
+    });
+  }
+  instances.push({ ...front, ...bouquet, bend: 0, part: "vessel" });
+  amplitudes.push(0);
+  offsetsX.push(0);
+  offsetsY.push(0);
+  return {
+    instances,
+    amplitudes,
+    offsetsX,
+    offsetsY,
+    scale,
+    baseHalf,
+  };
+}
+
+export function updatePreparedTransform(
+  prepared: PreparedPlacement,
+  x: number,
+  y: number,
+  growth: number,
+  alpha: number,
+) {
+  const { instances, offsetsX, offsetsY, scale, baseHalf } = prepared;
+  const footX = roundFoot(x),
+    footY = roundFoot(y);
+  const baseR = baseHalf * scale * growth;
+  for (let i = 0; i < instances.length; i++) {
+    const p = instances[i]!;
+    p.groundX = footX;
+    p.groundY = footY;
+    p.footX = footX + roundFoot(offsetsX[i]! * scale * growth);
+    p.footY = footY + roundFoot(offsetsY[i]! * scale * growth);
+    p.growth = growth;
+    p.alpha = alpha;
+    if (p.part !== "single") p.baseR = baseR;
+  }
+}
+
+export function isPreparedResident(
+  prepared: PreparedPlacement,
+  cache: PlateCache,
+) {
+  for (const instance of prepared.instances)
+    if (!cache.isResident(instance)) return false;
+  return true;
+}
+
 export function expandInstances(
   items: readonly Placement[],
   cache: PlateCache,
 ) {
   const output: Instance[] = [];
   for (const item of items.toSorted((a, b) => a.y - b.y)) {
-    const {
-      id,
-      traits,
-      scale = 1,
-      growth = 1,
-      bend = 0,
-      alpha = 1,
-      glow = 0,
-      constituents,
-      adornment,
-    } = item;
-    const footX = roundFoot(item.x),
-      footY = roundFoot(item.y),
-      seed = traits.seed;
-    const common = {
-      id,
-      footX,
-      footY,
-      groundX: footX,
-      groundY: footY,
-      growth,
-      bend,
-      seed,
-      alpha,
-      glow,
-      pulse: item.pulse ?? 0,
-      onto: traits.onto,
-    };
-    if (!constituents?.length) {
-      output.push({
-        ...cache.plant(traits, scale),
-        ...common,
-        part: "single",
-        ambience: traits.ambience,
-      });
-      continue;
+    const { instances } = preparePlacement(item, cache);
+    for (const p of instances) {
+      if (p.part === "single") p.bend = item.bend ?? 0;
+      else if (p.part === "rear" || p.part === "front")
+        p.bend *= item.bend ?? 0;
+      output.push(p);
     }
-    const edits = traits.ambience;
-    const count = constituents.length,
-      key = JSON.stringify([adornment, count, seed, scale]);
-    let vessel: ReturnType<typeof bakeVesselPlates> | undefined;
-    const getVessel = () =>
-      (vessel ??= bakeVesselPlates(adornment, count, seed, scale));
-    const back = cache.get("back" + key, () => getVessel().back);
-    const front = cache.get("front" + key, () => getVessel().front);
-    const { mouth, baseHalf, tie, wrap, top, lipDrop, structure } =
-      vesselLayout(adornment, count, scale, seed);
-    const bouquet = { ...common, baseR: baseHalf * scale * growth };
-    let spread = 0.72;
-    if (tie) spread = 0.35;
-    else if (wrap) spread = 0.55;
-    const bury = tie ? 0 : 2;
-    output.push({ ...back, ...bouquet, bend: 0, part: "back" });
-    const slots = stemSlots(count, item.composition);
-    if (structure || item.composition) slots.sort(drawOrder);
-    for (const slot of slots) {
-      const { index: i, tier, x } = slot;
-      const plant = constituents[i]!;
-      let { height, lean } = slot;
-      let dx: number, y: number;
-      if (structure) {
-        ({ dx, y, height, lean } = seatStem(structure, slot));
-      } else {
-        const span = count < 12 && !item.composition ? 1 : rows[tier].span;
-        dx = mouth * spread * span * x;
-        y = top + lipDrop(dx) + bury;
-      }
-      const lead = i === 0;
-      const ambience = {
-        ...plant.ambience,
-        ...(lead &&
-          edits.aura && {
-            aura: edits.aura,
-            auraColor: edits.auraColor,
-            auraRadius: edits.auraRadius,
-            auraSpeed: edits.auraSpeed,
-          }),
-        ...(edits.bioPattern && {
-          bioPattern: edits.bioPattern,
-          bioColor: edits.bioColor,
-          bioIntensity: edits.bioIntensity,
-        }),
-        ...(lead &&
-          edits.particles.length && {
-            particles: edits.particles,
-            particleColors: edits.particleColors,
-          }),
-        iridescence: edits.iridescence || plant.ambience.iridescence,
-      };
-      output.push({
-        ...bouquet,
-        ...cache.plant({ ...plant, ambience }, scale * height, lean, true),
-        seed: plant.seed,
-        footX: footX + roundFoot(dx * scale * growth),
-        footY: footY + roundFoot(y * scale * growth),
-        bend: bend * (0.94 + 0.12 * ((plant.seed & 255) / 255)),
-        part: tier === "front" ? "front" : "rear",
-        ambience,
-      });
-    }
-    output.push({ ...front, ...bouquet, bend: 0, part: "vessel" });
   }
-  if (output.length > CAPACITY)
+  if (output.length > cache.capacity)
     for (const instance of output) {
       if (!cache.isResident(instance)) instance.tile = -1;
     }
@@ -243,29 +337,50 @@ export function pickInstance(
 ): Instance | null {
   let padded: Instance | null = null;
   for (let i = instances.length - 1; i >= 0; i--) {
-    const p = instances[i]!,
-      { plate, growth, alpha } = p;
-    if (growth <= 0 || alpha <= 0) continue;
-    const y = Math.floor(vy) - roundFoot(shakeY) - p.footY,
-      x =
-        Math.floor(vx) -
-        roundFoot(shakeX) -
-        p.footX -
-        swayOffset(p.bend, plate.reach * growth, -y);
-    const { qx, qy } = texelAt(x, y, growth);
-    if (materialAt(plate, qx, qy) && grainAt(qx, qy, p.seed) < alpha) return p;
-    const b = plate.bounds;
-    if (
-      padPx > 0 &&
-      !padded &&
-      x >= (b.minX - ROOT_X) * growth - padPx &&
-      x <= (b.maxX - ROOT_X) * growth + padPx &&
-      y >= (b.minY - ROOT_Y) * growth - padPx &&
-      y <= (b.maxY - ROOT_Y) * growth + padPx
-    )
-      padded = p;
+    const p = instances[i]!;
+    const hit = pickSingleInstance(
+      p,
+      vx,
+      vy,
+      shakeX,
+      shakeY,
+      padded ? 0 : padPx,
+    );
+    if (hit === "exact") return p;
+    if (hit === "padded") padded = p;
   }
   return padded;
+}
+
+export function pickSingleInstance(
+  p: Instance,
+  vx: number,
+  vy: number,
+  shakeX = 0,
+  shakeY = 0,
+  padPx = 0,
+) {
+  const { plate, growth, alpha } = p;
+  if (growth <= 0 || alpha <= 0) return null;
+  const y = Math.floor(vy) - roundFoot(shakeY) - p.footY,
+    x =
+      Math.floor(vx) -
+      roundFoot(shakeX) -
+      p.footX -
+      swayOffset(p.bend, plate.reach * growth, -y);
+  const { qx, qy } = texelAt(x, y, growth);
+  if (materialAt(plate, qx, qy) && grainAt(qx, qy, p.seed) < alpha)
+    return "exact";
+  const b = plate.bounds;
+  if (
+    padPx > 0 &&
+    x >= (b.minX - ROOT_X) * growth - padPx &&
+    x <= (b.maxX - ROOT_X) * growth + padPx &&
+    y >= (b.minY - ROOT_Y) * growth - padPx &&
+    y <= (b.maxY - ROOT_Y) * growth + padPx
+  )
+    return "padded";
+  return null;
 }
 
 const rows = {

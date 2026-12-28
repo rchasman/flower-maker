@@ -1,8 +1,9 @@
 import { PLANT_KEY } from "./emitters.ts";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { BIO_PATTERNS } from "../data/flower-enums.ts";
 import { ROOT_X, ROOT_Y, TILE_W } from "./bake.ts";
-import { composeFrame } from "./canvasPress.ts";
+import { getKernels } from "./bloodWasm.ts";
+import { composeFrame, composeReference } from "./canvasPress.ts";
 import { PALETTE } from "./inks.ts";
 import {
   LIGHT_MODES,
@@ -101,6 +102,23 @@ test("Q10 rim, beam and lantern adjustments use virtual pixel coordinates", () =
   expect(lightToneDelta(5, 0, 0, 1, 1, false, light)).toBe(380);
 });
 
+test("growing the plate cache preserves tiles and defers eviction until full", () => {
+  const full = new PlateCache();
+  const get = (i: number) =>
+    full.get(String(i), () => ({ ...instances[0]!.plate }));
+  const first = Array.from({ length: CAPACITY }, (_, i) => get(i));
+  expect(full.capacity).toBe(256);
+  full.setCapacity(512);
+  expect(full.capacity).toBe(512);
+  for (let i = CAPACITY; i < 512; i++) expect(get(i).tile).toBe(i);
+  expect(first.every(slot => full.isResident(slot))).toBeTrue();
+  expect(full.evictions).toBe(0);
+  expect(get(0)).toBe(first[0]!);
+  expect(get(512).tile).toBe(1);
+  expect(full.isResident(first[1]!)).toBeFalse();
+  expect(full.evictions).toBe(1);
+});
+
 test("a full frame retains the first flower when a later plate reuses its tile", () => {
   const full = new PlateCache();
   const base = parsePlantTraits(undefined, 47);
@@ -136,6 +154,40 @@ test("a full frame retains the first flower when a later plate reuses its tile",
 });
 
 const flower = instances[0]!;
+test("Blood composites over 256 overflow instances with reference pixels and visibility", () => {
+  const blood = getKernels().blood;
+  if (!blood) throw new Error("Missing Blood preload");
+  const frame = {
+    instances: Array.from({ length: CAPACITY + 1 }, (_, i) => ({
+      ...flower,
+      // Distinct engravings force LRU reuse between shadow and splat passes.
+      plate: { ...flower.plate },
+      seed: flower.seed + i,
+      tile: -1,
+      growth: 0.12,
+      footX: 8 + (i % 17) * 11,
+      footY: 20 + Math.floor(i / 17) * 11,
+    })),
+    light: uniform("eclipse"),
+    marks,
+  };
+  const pixels = new Uint32Array(ground.length);
+  const visibility = new Uint32Array(ground.length);
+  const expected = new Uint32Array(ground.length);
+  const expectedVis = new Uint32Array(ground.length);
+  composeReference(expected, expectedVis, view, ground, [], frame);
+  const stamp = spyOn(blood, "bk_ground_stamp");
+  try {
+    composeFrame(pixels, visibility, view, ground, [], frame);
+    expect(stamp).toHaveBeenCalledTimes(1);
+  } finally {
+    stamp.mockRestore();
+  }
+  expect(visibility.some(v => v >= PLANT_KEY + CAPACITY)).toBeTrue();
+  expect(visibility).toEqual(expectedVis);
+  expect(pixels).toEqual(expected);
+});
+
 const caster = { ...flower, footX: 96, groundX: 96, footY: 130, groundY: 130 };
 function cast(
   mode: LightMode,

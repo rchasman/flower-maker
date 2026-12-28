@@ -11,6 +11,23 @@ export class PlateCache {
   private readonly entries = new Map<string, SlottedPlate>();
   private readonly dirty = new Set<number>();
   private target?: Press;
+  private _capacity: number;
+  private _evictions = 0;
+  constructor(capacity = CAPACITY) {
+    this._capacity = Math.max(1, Math.floor(capacity));
+  }
+  get capacity() {
+    return this._capacity;
+  }
+  get evictions() {
+    return this._evictions;
+  }
+  setCapacity(next: number) {
+    this._capacity = Math.max(
+      this.plates.length,
+      Math.max(1, Math.floor(next)),
+    );
+  }
   get(key: string, bake: () => Plate): SlottedPlate {
     const hit = this.entries.get(key);
     if (hit) {
@@ -20,10 +37,11 @@ export class PlateCache {
     }
     const plate = bake();
     let tile = this.plates.length;
-    if (tile === CAPACITY) {
+    if (tile >= this._capacity) {
       const oldest = this.entries.keys().next().value!;
       tile = this.entries.get(oldest)!.tile;
       this.entries.delete(oldest);
+      this._evictions++;
     }
     this.plates[tile] = plate;
     this.dirty.add(tile);
@@ -31,7 +49,7 @@ export class PlateCache {
     this.entries.set(key, result);
     return result;
   }
-  // More than CAPACITY distinct plates in one frame can retire a slot that
+  // Exceeding the current capacity in one frame can retire a slot that
   // an earlier instance still references. Keep its exact frame-local plate.
   isResident(slot: SlottedPlate) {
     return this.plates[slot.tile] === slot.plate;
